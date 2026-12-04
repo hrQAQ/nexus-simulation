@@ -40,9 +40,9 @@ class Request:
 
 class Cache:
     """Exclusive write-back LRU. Access promotes blocks and evictions cascade."""
-    def __init__(self, block_tokens, shard_count):
-        self.tiers = [OrderedDict() for _ in CACHE_TOKENS]
-        self.capacity = [tokens // block_tokens for tokens in CACHE_TOKENS]
+    def __init__(self, block_tokens, shard_count, cache_tokens=CACHE_TOKENS):
+        self.tiers = [OrderedDict() for _ in cache_tokens]
+        self.capacity = [tokens // block_tokens for tokens in cache_tokens]
         self.block_tokens = block_tokens
         self.shard_count = shard_count
 
@@ -82,15 +82,18 @@ class Cache:
                        tuple(sorted(spill.items())), tuple(counts))
 
 
-def load_requests(path, block_tokens, timestamp_unit_ns, shards):
-    cache = Cache(block_tokens, shards)
+def load_requests(path, block_tokens, timestamp_unit_ns, shards, *, context_tokens=None,
+                  cache_tokens=CACHE_TOKENS):
+    cache = Cache(block_tokens, shards, cache_tokens)
     requests = []
     with path.open() as stream:
         for index, line in enumerate(stream):
             row = json.loads(line)
             timestamp = round(row["timestamp"] * timestamp_unit_ns)
-            requests.append(cache.access(f"{path.stem}:{index}", timestamp,
-                                         row["input_length"], row["hash_ids"]))
+            length = row["input_length"]
+            if context_tokens is not None:
+                length = min(length, context_tokens)
+            requests.append(cache.access(f"{path.stem}:{index}", timestamp, length, row["hash_ids"]))
     if any(a.source_ns > b.source_ns for a, b in zip(requests, requests[1:])):
         raise ValueError(f"Out-of-order trace: {path}")
     warm = len(requests) // 4

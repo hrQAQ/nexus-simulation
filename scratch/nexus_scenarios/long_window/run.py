@@ -91,7 +91,7 @@ def generate(item, case_dir, catalog):
 
 
 def run(simulator, path, metadata, timeout):
-    cmd = [str(simulator), f"--case-path={path}", "--rng-run=1",
+    cmd = [str(simulator), f"--case-path={path}", f"--rng-run={metadata['rng_run']}",
            f"--stop-ms={metadata['stop_ms']}"]
     log_path = path / "simulator.log"
     started = time.monotonic()

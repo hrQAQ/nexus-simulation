@@ -1,0 +1,7 @@
+experiment,conclusion
+E1,三种子 MoE 平均 CCT 为 B1 275.79，B2 676.21，B3 320.72，Nexus-v2 50.17，B4 39.18 µs。Nexus 的 HP KV P99 为 112.60 µs，完整网络 KV P99 为 699.75 µs，HP 吞吐 69.88 Gb/s，RNIC 平均发送 81.67 帧 PAUSE。
+E2,Ring/Ali、Ring/Fb、RHD/Ali、RHD/Fb 下 Nexus 平均 AllReduce CCT 依次为 16.50、16.67、13.40、12.94 µs，同序 B4 为 12.84、12.87、10.64、10.75 µs。Nexus 的 RNIC 平均 PAUSE 计数为 79.67–143.67 帧，ZeRO D2H 完成率为 100.00%。
+E3,"零 DRAM RDMA 场景中，Chat 吞吐为 B1 58.26，B2 35.73，B3 62.02，Nexus-v2 99.89，B4 129.47 Gb/s。Nexus 的 Chat KV P99 为 1,048.17 µs，同窗 H2D 吞吐保留 100.00%，RNIC 发送 167 帧 PAUSE。"
+E4,10 ms 阶跃在 Phase C 结束前的新增 HP 完成数为 W1 B2 0/562、Nexus-v2 562/562，W2 B2 0/562、Nexus-v2 562/562，W3 B2 0/562、Nexus-v2 562/562。20 ms 持续窗最后 2 ms 的 Nexus HP 吞吐为 147.46 Gb/s，到 22 ms 时仍有 LP 任务未完成（W1 700、W3 786）。
+E5,"三个单因素扫描中 Nexus 的 HP 吞吐为各档 B4 的 0.00–129.43%，HP P99 为 17.29–3,831.43 µs，Gen3 2× 档 750 µs 内的 Nexus HP 接收吞吐为 0.00 Gb/s。0× 本地争用时 Nexus 的 HP P99 为 20.48 µs，同档 B4 为 20.48 µs。"
+E6,"16 节点 5 ms 压力窗内，Nexus 的 Leaf→Spine / Spine→Leaf PAUSE 为 4,302 / 2,535 帧，无关租户 P99 为 28.19 µs，同窗 B1 与 B4 分别为 668.50、8.32 µs。750 µs 真实混合窗中 Nexus 的 16-rank Ring 与 4-rank MoE 平均 CCT 为 97.74 / 47.73 µs。"

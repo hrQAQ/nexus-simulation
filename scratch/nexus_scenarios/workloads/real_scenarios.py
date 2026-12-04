@@ -134,7 +134,7 @@ def add_peers(case, switch, senders):
 
 
 def build_real_scenario(name, profile, mode, senders, baseline, trace_dir, seed, window_us, chunk_kib,
-                        hp_only=False):
+                        hp_only=False, *, w1_input=None, storage=traces.STORAGE, algorithm="ring"):
     case = RealScenario(profile, mode, baseline, trace_dir, seed, window_us, chunk_kib, hp_only)
     rng = random.Random(seed)
     if name == REAL_SCENARIOS[3]:
@@ -147,7 +147,8 @@ def build_real_scenario(name, profile, mode, senders, baseline, trace_dir, seed,
     peers = add_peers(case, tor, senders)
     ranks = [host["gpu0"], *peers]
     if w1:
-        requests, audit = mooncake(trace_dir, traces.TOOL, case.window_ns, seed, 1, False)
+        requests, audit = (w1_input if w1_input is not None else
+                           mooncake(trace_dir, traces.TOOL, case.window_ns, seed, 1, False))
         case.audit["used_traces"][traces.TOOL] = audit
         for i, req in enumerate(requests):
             source = peers[i % len(peers)]
@@ -165,10 +166,10 @@ def build_real_scenario(name, profile, mode, senders, baseline, trace_dir, seed,
                         phase=case.new_phase(), dependency=ready)
             case.chunks(host["cpu"], host["dram0"], 128 * 1024, "local", "zero_c2m", 0,
                         phase=case.new_phase(), dependency=ready)
-            allreduce(case, ranks, 192 * 1024, iteration, 0, ready)
+            allreduce(case, ranks, 192 * 1024, iteration, 0, ready, algorithm=algorithm)
         releases = range(0, case.window_ns, 15_000)
-        sizes = traces.sample_cdf(trace_dir / traces.STORAGE, rng, len(releases))
-        case.audit["used_traces"][traces.STORAGE] = {"checkpoint_bytes": sizes,
+        sizes = traces.sample_cdf(trace_dir / storage, rng, len(releases))
+        case.audit["used_traces"][storage] = {"checkpoint_bytes": sizes,
                                                    "interarrival_ns": releases.step}
         for i, (release, size) in enumerate(zip(releases, sizes)):
             case.chunks(peers[i % len(peers)], host["dram0"], size, "LP", "checkpoint", release)
@@ -184,11 +185,12 @@ def build_real_scenario(name, profile, mode, senders, baseline, trace_dir, seed,
     return case
 
 
-def allreduce(case, ranks, size, iteration, release, dependency=None):
-    identifier = f"ring:{iteration}"
-    dag.allreduce(case, ranks, size, identifier, release, dependency)
+def allreduce(case, ranks, size, iteration, release, dependency=None, *, algorithm="ring"):
+    identifier = f"{algorithm}:{iteration}"
+    initial_phase = case.phase
+    dag.allreduce(case, ranks, size, identifier, release, dependency, algorithm)
     case.audit["allreduce"].append({"iteration": identifier, "ranks": len(ranks),
-                                     "bytes_per_rank": size, "network_phases": 2 * (len(ranks) - 1)})
+                                     "bytes_per_rank": size, "network_phases": case.phase - initial_phase})
 
 
 def build_cluster(case, trace_dir, seed, rng):

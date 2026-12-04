@@ -276,24 +276,26 @@ class Scenario:
         (case / "case.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
-def build_scenario(name, profile, vc_mode, senders, baseline=None):
+def build_scenario(name, profile, vc_mode, senders, baseline=None, *, leaves_count=4, spines_count=2, groups_per_leaf=1):
     case = Scenario(profile, vc_mode, baseline)
     hp_kib = 96 if baseline else 32
     if name == SCENARIOS[3]:
-        spines = [case.node(f"Spine_{i}") for i in range(2)]
-        leaves = [case.node(f"Leaf_{i}") for i in range(4)]
+        spines = [case.node(f"Spine_{i}") for i in range(spines_count)]
+        leaves = [case.node(f"Leaf_{i}") for i in range(leaves_count)]
         for leaf in leaves:
             for spine in spines:
                 case.link(leaf, spine, "network", 300)
         hosts = []
-        for i, leaf in enumerate(leaves):
-            hosts.append(case.add_host(f"Host_{4 * i}_", leaf))
-            for j in range(1, 4):
-                src = case.node(f"Host_{4 * i + j}", "DEVICE")
-                case.link(src, leaf, "network", 150)
+        for leaf in leaves:
+            for _ in range(groups_per_leaf):
+                first = 4 * len(hosts)
+                hosts.append(case.add_host(f"Host_{first}_", leaf))
+                for j in range(1, 4):
+                    src = case.node(f"Host_{first + j}", "DEVICE")
+                    case.link(src, leaf, "network", 150)
         for i, host in enumerate(hosts):
             # Source at the previous leaf, including wraparound.
-            remote = 4 * ((i - 1) % 4)
+            remote = 4 * ((i - groups_per_leaf) % len(hosts))
             for j in (1, 2):
                 src = f"Host_{remote + j}"
                 case.train(src, host["gpu0"], "HP", "compute", range(8, LOAD_END_US, 16), hp_kib, victim=True)
