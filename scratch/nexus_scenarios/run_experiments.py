@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from generate_scenarios import HEADERS, PROFILES, ROOT, SCENARIOS, VC_MODES, write_csv
+from generate_scenarios import BASELINES, HEADERS, PROFILES, ROOT, SCENARIOS, VC_MODES, write_csv
 
 
 def run_case(simulator, source, destination, seed, stop_ms, timeout, fc_model):
@@ -60,12 +60,13 @@ def main():
     parser.add_argument("--timeout", type=float, default=300, help="Wall seconds per case")
     parser.add_argument("--fc-model", required=True, choices=("s1-port-fc", "stock-uniform"),
                         help="FC capability of the supplied simulator build")
+    parser.add_argument("--baseline", nargs="+", choices=BASELINES)
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or min(args.jobs, args.stop_ms, min(args.seed), args.timeout) <= 0:
         parser.error("jobs, stop-ms, seeds and timeout must be positive")
     simulator = args.simulator.resolve(strict=True)
     batch = args.output.resolve()
-    matrix = dict.fromkeys(itertools.product(args.scenario, args.profile, args.vc_mode, args.seed))
+    matrix = dict.fromkeys(itertools.product(args.scenario, args.profile, args.baseline or args.vc_mode, args.seed))
     for scenario, profile, mode, seed in matrix:
         case = args.cases / scenario / profile / mode
         for filename in (*HEADERS, "case.json", "network_attribute.txt"):
@@ -87,9 +88,9 @@ def main():
             result = job.result()
             results.append(result)
             print(f"{result['run_id']} {result['status']} {result['wall_seconds']:.3f}s", flush=True)
-    fields = "run_id,scenario,profile,vc_mode,fc_model,rng_run,stop_ms,status,returncode,fc_config_loaded,wall_seconds,run_dir"
+    fields = "run_id,scenario,profile,vc_mode,baseline,fc_model,rng_run,stop_ms,status,returncode,fc_config_loaded,wall_seconds,run_dir"
     write_csv(batch / "runs.csv", fields,
-              ([item[key] for key in fields.split(",")] for item in sorted(results, key=lambda r: r["run_id"])))
+              ([item.get(key) for key in fields.split(",")] for item in sorted(results, key=lambda r: r["run_id"])))
     return int(any(item["status"] != "exited" for item in results))
 
 

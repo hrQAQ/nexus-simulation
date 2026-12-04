@@ -92,6 +92,14 @@ TypeId UbSwitch::GetTypeId (void)
                       MakeEnumAccessor<VlScheduler>(&UbSwitch::m_vlScheduler),
                       MakeEnumChecker(SP, "SP",
                                       DWRR, "DWRR"))
+        .AddAttribute("NexusRnicQueuePolicy",
+                      "Opt-in RNIC PCIe ingress scheduling: OFF, FIFO or DOMAIN_RR. "
+                      "DOMAIN_RR requires one destination domain per VL on this link.",
+                      EnumValue(NexusRnicQueuePolicy::OFF),
+                      MakeEnumAccessor<NexusRnicQueuePolicy>(&UbSwitch::m_nexusRnicQueuePolicy),
+                      MakeEnumChecker(NexusRnicQueuePolicy::OFF, "OFF",
+                                      NexusRnicQueuePolicy::FIFO, "FIFO",
+                                      NexusRnicQueuePolicy::DOMAIN_RR, "DOMAIN_RR"))
         .AddAttribute("InPortProcessingDelay",
                       "Fixed non-blocking input-port processing latency after route/output are "
                       "known and before the packet becomes visible in VOQ to the allocator.",
@@ -280,7 +288,41 @@ void UbSwitch::Init(const std::map<uint32_t, UbPortFlowControlConfig>& portFlowC
     InitAllocator(node);
     InitQueueManager(node);
     InitNodePortsFlowControl(portFlowControl);
+    if (m_nexusRnicQueuePolicy != NexusRnicQueuePolicy::OFF)
+    {
+        m_nexusRnicPciePort = FindNexusRnicPciePort();
+        if (m_nexusRnicPciePort)
+        {
+            auto allocator = DynamicCast<UbRoundRobinAllocator>(m_allocator);
+            NS_ABORT_MSG_IF(!allocator, "Nexus RNIC baselines require the SP allocator");
+            allocator->ConfigureNexusRnic(*m_nexusRnicPciePort,
+                                          m_nexusRnicQueuePolicy == NexusRnicQueuePolicy::FIFO);
+        }
+    }
     InitRoutingProcess(node);
+}
+
+std::optional<uint32_t>
+UbSwitch::FindNexusRnicPciePort() const
+{
+    auto node = GetObject<Node>();
+    if (node->GetNDevices() == 2)
+    {
+        auto first = DynamicCast<UbPort>(node->GetDevice(0));
+        auto second = DynamicCast<UbPort>(node->GetDevice(1));
+        if (first && second)
+        {
+            if (UsesPfc(first) && UsesCbfc(second))
+            {
+                return 1;
+            }
+            if (UsesPfc(second) && UsesCbfc(first))
+            {
+                return 0;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 void UbSwitch::DoDispose()
@@ -421,6 +463,11 @@ Ptr<UbPacketQueue> UbSwitch::GetOrCreateVoq(uint32_t outPort, uint32_t priority,
     voq->SetOutPortId(outPort);
     voq->SetIngressPriority(priority);
     voq->SetInPortId(inPort);
+    if (m_nexusRnicQueuePolicy == NexusRnicQueuePolicy::FIFO &&
+        m_nexusRnicPciePort == outPort)
+    {
+        voq->TrackFifoOrder();
+    }
     m_allocator->RegisterUbIngressQueue(voq, outPort, priority);
     *slot = voq;
     return voq;

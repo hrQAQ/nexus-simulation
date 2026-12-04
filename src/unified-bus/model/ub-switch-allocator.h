@@ -127,13 +127,18 @@ public:
 
     virtual void Init() override;
     Ptr<UbIngressQueue> SelectNextIngressQueue(Ptr<UbPort> outPort);
+    void ConfigureNexusRnic(uint32_t pciePort, bool fifo);
     virtual void AllocateNextPacket(Ptr<UbPort> outPort) override;
 
 private:
     Ptr<UbIngressQueue> PickNextIngressQueue(Ptr<UbPort> outPort) override;
     std::vector<std::vector<uint32_t> > m_rrIdx;
     std::vector<std::vector<bool> > m_rrPhaseSeeded;
+    Ptr<UbIngressQueue> SelectNexusFifoHead(Ptr<UbPort> outPort) const;
     std::vector<uint32_t> m_selectedIngressQueueSlot;
+    std::optional<uint32_t> m_nexusPciePort;
+    bool m_nexusFifo{false};
+    uint32_t m_nexusNextVl{0};
 };
 
 

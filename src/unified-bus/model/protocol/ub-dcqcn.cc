@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ns3/ub-dcqcn.h"
 
+#include "ns3/boolean.h"
 #include "ns3/double.h"
+#include "ns3/ub-cbfc.h"
 #include "ns3/log.h"
 #include "ns3/random-variable-stream.h"
 #include "ns3/simulator.h"
@@ -707,6 +709,21 @@ UbSwitchDcqcn::GetTypeId(void)
                           "DCQCN marking probability at KmaxBytes in the RED-ECN linear region.",
                           DoubleValue(0.01),
                           MakeDoubleAccessor(&UbSwitchDcqcn::m_pmax),
+                          MakeDoubleChecker<double>(0.0, 1.0))
+            .AddAttribute("NetworkOnly",
+                          "Limit ordinary switch ECN marking to PFC-to-PFC forwarding.",
+                          BooleanValue(false),
+                          MakeBooleanAccessor(&UbSwitchDcqcn::m_networkOnly),
+                          MakeBooleanChecker())
+            .AddAttribute("HostCcBacklogBytes",
+                          "RNIC PCIe backlog threshold for host-wide ECN.",
+                          UintegerValue(16384),
+                          MakeUintegerAccessor(&UbSwitchDcqcn::m_hostCcBacklogBytes),
+                          MakeUintegerChecker<uint32_t>(1))
+            .AddAttribute("HostCcProbability",
+                          "Uniform ECN probability when the RNIC PCIe path is congested.",
+                          DoubleValue(0.0),
+                          MakeDoubleAccessor(&UbSwitchDcqcn::m_hostCcProbability),
                           MakeDoubleChecker<double>(0.0, 1.0));
     return tid;
 }
@@ -732,7 +749,7 @@ UbSwitchDcqcn::GetOutPortBacklogBytes(uint32_t outPort) const
 }
 
 void
-UbSwitchDcqcn::MaybeMarkPacket(uint32_t outPort, Ptr<Packet> p)
+UbSwitchDcqcn::MaybeMarkPacket(uint32_t outPort, Ptr<Packet> p, double forcedProbability)
 {
     if (!m_congestionCtrlEnabled || p == nullptr)
     {
@@ -763,14 +780,15 @@ UbSwitchDcqcn::MaybeMarkPacket(uint32_t outPort, Ptr<Packet> p)
     }
 
     const uint64_t totalQueueOccupancy = GetOutPortBacklogBytes(outPort);
-    if (totalQueueOccupancy <= m_kminBytes)
+    if (forcedProbability == 0.0 && totalQueueOccupancy <= m_kminBytes)
     {
         restoreHeaders();
         return;
     }
 
-    double markProbability = 1.0;
-    if (m_kmaxBytes > m_kminBytes && totalQueueOccupancy <= m_kmaxBytes)
+    double markProbability = forcedProbability > 0.0 ? forcedProbability : 1.0;
+    if (forcedProbability == 0.0 && m_kmaxBytes > m_kminBytes &&
+        totalQueueOccupancy <= m_kmaxBytes)
     {
         const double occupancySpan = static_cast<double>(m_kmaxBytes - m_kminBytes);
         markProbability =
@@ -804,7 +822,32 @@ UbSwitchDcqcn::MaybeMarkPacket(uint32_t outPort, Ptr<Packet> p)
 void
 UbSwitchDcqcn::OnSwitchPostEnqueue(uint32_t inPort, uint32_t outPort, Ptr<Packet> p)
 {
-    (void)inPort;
+    if (m_hostCcProbability > 0.0 && m_switch->FindNexusRnicPciePort() == outPort &&
+        inPort != outPort)
+    {
+        auto port = DynamicCast<UbPort>(m_switch->GetObject<Node>()->GetDevice(outPort));
+        auto cbfc = DynamicCast<UbCbfc>(port->GetFlowControl());
+        if (GetOutPortBacklogBytes(outPort) >= m_hostCcBacklogBytes ||
+            (cbfc->GetFcType() == FcType::CBFC_SINGLE_VC0 && cbfc->GetVc0FreeCreditRatio() <= 0.1))
+        {
+            MaybeMarkPacket(outPort, p, m_hostCcProbability);
+        }
+        return;
+    }
+    if (m_networkOnly)
+    {
+        auto node = m_switch->GetObject<Node>();
+        auto isPfc = [node](uint32_t index) {
+            auto port = DynamicCast<UbPort>(node->GetDevice(index));
+            const auto type = port->GetConfiguredFlowControlType();
+            return type == FcType::PFC_FIXED || type == FcType::PFC_DYNAMIC ||
+                   type == FcType::PFC_DYNAMIC_PAPER;
+        };
+        if (!isPfc(inPort) || !isPfc(outPort))
+        {
+            return;
+        }
+    }
     MaybeMarkPacket(outPort, p);
 }
 

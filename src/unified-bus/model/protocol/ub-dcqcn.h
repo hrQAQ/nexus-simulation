@@ -134,13 +134,16 @@ public:
 
 private:
     uint64_t GetOutPortBacklogBytes(uint32_t outPort) const;
-    void MaybeMarkPacket(uint32_t outPort, Ptr<Packet> p);
+    void MaybeMarkPacket(uint32_t outPort, Ptr<Packet> p, double forcedProbability = 0.0);
 
     Ptr<UbSwitch> m_switch;
     Ptr<UniformRandomVariable> m_random;
     uint32_t m_kminBytes{0};
     uint32_t m_kmaxBytes{0};
     double m_pmax{1.0};
+    bool m_networkOnly{false};
+    uint32_t m_hostCcBacklogBytes{16384};
+    double m_hostCcProbability{0.0};
 };
 
 } // namespace ns3

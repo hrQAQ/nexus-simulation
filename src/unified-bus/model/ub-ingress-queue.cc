@@ -6,6 +6,8 @@
 
 #include "ns3/simulator.h"
 
+#include <atomic>
+
 namespace ns3 {
 
 NS_OBJECT_ENSURE_REGISTERED(UbIngressQueue);
@@ -146,6 +148,11 @@ IngressQueueType UbPacketQueue::GetIngressQueueType()
 void
 UbPacketQueue::Push(Ptr<Packet> p)
 {
+    if (m_fifoOrder)
+    {
+        static std::atomic<uint64_t> nextFifoOrder{0};
+        m_fifoOrder->push_back(nextFifoOrder.fetch_add(1, std::memory_order_relaxed));
+    }
     const bool wasEmpty = m_packetCount == 0;
     if (wasEmpty)
     {
@@ -168,6 +175,10 @@ UbPacketQueue::Pop()
 {
     NS_ASSERT_MSG(m_packetCount > 0, "Cannot pop from an empty UbPacketQueue");
 
+    if (m_fifoOrder)
+    {
+        m_fifoOrder->pop_front();
+    }
     if (m_packetCount == 1) {
         m_frontPacket = nullptr;
         m_packetCount = 0;

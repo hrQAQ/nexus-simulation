@@ -76,7 +76,16 @@ def validate(case, name, profile, mode):
     fc = tables["port_fc.csv"]
     unique(fc, ["nodeId", "portId"])
     policies = {(int(row["nodeId"]), int(row["portId"])): row["fcType"] for row in fc}
-    require(policies == port_policies and all(not row["param"] for row in fc), "Incorrect port FC")
+    require(policies == port_policies, "Incorrect port FC type")
+    baseline = json.loads((case / "case.json").read_text()).get("baseline")
+    for row in fc:
+        cells = PROFILES[profile]["credit_cells"]
+        expected = ""
+        if row["fcType"] == "CBFC_SINGLE_VC0":
+            expected = str(cells)
+        elif baseline == "b4" and row["fcType"] == "CBFC":
+            expected = str(16 * cells)
+        require(row["param"] == expected, f"Incorrect credit budget: {row}")
     routes = tables["routing_table.csv"]
     unique(routes, ["nodeId", "dstNodeId", "dstPortId"])
     route_map = {}

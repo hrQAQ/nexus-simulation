@@ -698,6 +698,10 @@ void UbRoundRobinAllocator::AllocateNextPacket(Ptr<UbPort> outPort)
         NS_ASSERT_MSG(enqueueOk,
                       "allocator pre-check promised egress queue capacity, but DoEnqueue still failed");
         outPort->GetFlowControl()->OnEgressEnqueued(context);
+        if (m_nexusPciePort == outPortId && !m_nexusFifo && inPortId != outPortId)
+        {
+            m_nexusNextVl = priority + 1;
+        }
 
         // Packet moved from VOQ to EgressQueue, notify Switch to update buffer statistics
         if (ingressQueue->GetIngressQueueType() != IngressQueueType::TP &&
@@ -743,13 +747,60 @@ UbRoundRobinAllocator::PickNextIngressQueue(Ptr<UbPort> outPort)
     return SelectNextIngressQueue(outPort);
 }
 
+void
+UbRoundRobinAllocator::ConfigureNexusRnic(uint32_t pciePort, bool fifo)
+{
+    m_nexusPciePort = pciePort;
+    m_nexusFifo = fifo;
+}
+
+Ptr<UbIngressQueue>
+UbRoundRobinAllocator::SelectNexusFifoHead(Ptr<UbPort> outPort) const
+{
+    const uint32_t port = outPort->GetIfIndex();
+    Ptr<UbPacketQueue> head;
+    for (const auto& lane : m_ingressSources[port])
+    {
+        for (const auto& source : lane)
+        {
+            auto queue = DynamicCast<UbPacketQueue>(source);
+            if (!queue || queue->IsEmpty())
+            {
+                continue;
+            }
+            // Credit returns bypass the data FIFO so the head can make progress.
+            if (queue->IsControlFrame())
+            {
+                return queue;
+            }
+            if (!head || queue->GetFifoOrder() < head->GetFifoOrder())
+            {
+                head = queue;
+            }
+        }
+    }
+    // The original per-VL storage still supplies exact PFC accounting. The
+    // scheduler may only dequeue the logical FIFO head, even if it is blocked.
+    if (head && !outPort->GetFlowControl()->IsFcLimited(head))
+    {
+        return head;
+    }
+    return nullptr;
+}
+
 Ptr<UbIngressQueue> UbRoundRobinAllocator::SelectNextIngressQueue(Ptr<UbPort> outPort)
 {
-    uint32_t pi;
     uint32_t outPortId = outPort->GetIfIndex();
     auto node = NodeList::GetNode(m_nodeId);
     auto vlNum = node->GetObject<UbSwitch>()->GetVLNum();
-    for (pi = 0 ; pi < vlNum; pi++) {
+    const bool nexusPort = m_nexusPciePort == outPortId;
+    if (nexusPort && m_nexusFifo)
+    {
+        return SelectNexusFifoHead(outPort);
+    }
+    const uint32_t startVl = nexusPort ? m_nexusNextVl : 0;
+    for (uint32_t offset = 0; offset < vlNum; ++offset) {
+        const uint32_t pi = (startVl + offset) % vlNum;
         const uint32_t ingressQueueSlotCount = GetIngressQueueSlotCount(outPortId, pi);
         if (ingressQueueSlotCount == 0) {
             continue;

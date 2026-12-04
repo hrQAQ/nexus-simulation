@@ -8,6 +8,8 @@
 #include "ns3/ub-small-fifo-queue.h"
 
 #include <cstddef>
+#include <deque>
+#include <optional>
 
 namespace ns3 {
 
@@ -101,11 +103,14 @@ public:
     void Push(Ptr<Packet> p);
     IngressQueueType GetIngressQueueType() override;
     uint32_t GetNextPacketSize() override;
+    void TrackFifoOrder() { m_fifoOrder.emplace(); }
+    uint64_t GetFifoOrder() const { return m_fifoOrder->front(); }
     size_t GetPacketCount() const { return m_packetCount; }
 
 private:
     Ptr<Packet> m_frontPacket;
     UbSmallFifoQueue<Ptr<Packet>, 1> m_overflowQueue;
+    std::optional<std::deque<uint64_t>> m_fifoOrder;
     size_t m_packetCount = 0;
     IngressQueueType m_ingressQueueType = IngressQueueType::VOQ;
 };

@@ -150,6 +150,8 @@ public:
 
     void SetCongestionCtrl(Ptr<UbCongestionControl> congestionCtrl);
     Ptr<UbCongestionControl> GetCongestionCtrl();
+    // An opt-in baseline treats a two-port PFC/CBFC bridge as a modeled RNIC.
+    std::optional<uint32_t> FindNexusRnicPciePort() const;
     Ptr<UbQueueManager> GetQueueManager();    // Queue Manage Unit
     void SendPacket(Ptr<Packet> p, uint32_t inPort, uint32_t outPort, uint32_t priority);
     void SendLastAck(Ptr<Packet> packet);
@@ -393,6 +395,9 @@ private:
         SP = 0,
         DWRR = 1
     };
+    enum class NexusRnicQueuePolicy { OFF, FIFO, DOMAIN_RR };
+    NexusRnicQueuePolicy m_nexusRnicQueuePolicy{NexusRnicQueuePolicy::OFF};
+    std::optional<uint32_t> m_nexusRnicPciePort;
     VlScheduler m_vlScheduler {SP};
 };
 

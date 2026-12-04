@@ -18,6 +18,7 @@ using namespace utils;
 
 namespace ns3 {
 NS_OBJECT_ENSURE_REGISTERED(UbPort);
+NS_OBJECT_ENSURE_REGISTERED(UbEgressQueue);
 NS_LOG_COMPONENT_DEFINE("UbPort");
 
 constexpr long DEFAULT_PFC_UP_THLD = 819200;   // 800KB ≈ 78% of 1MB per-queue reserve
@@ -584,7 +585,8 @@ UbPort::TraceTransmittedPfcPause(Ptr<Packet> packet)
         m_traceTxPfcPause(GetNode()->GetId(), m_portId, pausedVls, m_txPfcPauseFrames);
         if (sample && UbUtils::IsFlowControlTraceEnabled())
         {
-            QueueFlowControlSample();
+            // Preserve the actual wire transmission time of each pause frame.
+            SampleFlowControl();
         }
     }
 }
