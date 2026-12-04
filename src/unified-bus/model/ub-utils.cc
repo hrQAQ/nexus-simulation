@@ -38,6 +38,19 @@ using namespace ns3;
 
 namespace
 {
+GlobalValue g_compactNexusTrace("UB_NEXUS_COMPACT_TRACE",
+                              "Record compact TP payload, RNIC credit and sampled queue traces.",
+                              BooleanValue(false),
+                              MakeBooleanChecker());
+
+bool
+CompactNexusTrace()
+{
+    BooleanValue enabled;
+    g_compactNexusTrace.GetValue(enabled);
+    return enabled.Get();
+}
+
 const char*
 LifecycleResourceKindToString(UbLifecycleResourceKind kind)
 {
@@ -2642,6 +2655,21 @@ void UbUtils::TpRecvNotify(uint32_t packetUid, uint32_t psn, uint32_t src, uint3
                            uint32_t dstTpn, PacketType type, uint32_t size, uint32_t taskId,
                            std::string ackInfo, UbPacketTraceTag traceTag)
 {
+    if (CompactNexusTrace())
+    {
+        if (type == PacketType::PACKET)
+        {
+            const auto fileName = trace_path + "runlog/NexusRx_node_" + to_string(src) + ".csv";
+            AppendCsvRow(fileName,
+                         "time_ps,src_tpn,psn,task_id,size_bytes",
+                         CsvRow({to_string(Simulator::Now().GetPicoSeconds()),
+                                 to_string(srcTpn),
+                                 to_string(psn),
+                                 to_string(taskId),
+                                 to_string(size)}));
+        }
+        return;
+    }
     const char* pktType = "CONTROL";
     switch (type) {
     case PacketType::PACKET:
@@ -2919,7 +2947,7 @@ void UbUtils::PfcDynamicStateNotify(uint32_t nodeId,
                                     uint64_t xonBytes,
                                     bool pause)
 {
-    if (trace_path.empty() || !IsFlowControlTraceEnabled())
+    if (trace_path.empty() || !IsFlowControlTraceEnabled() || CompactNexusTrace())
     {
         return;
     }
@@ -2946,7 +2974,7 @@ void UbUtils::CbfcStateNotify(uint32_t nodeId,
                               uint32_t nextPacketBytes,
                               uint32_t creditCellBytes)
 {
-    if (trace_path.empty() || !IsFlowControlTraceEnabled())
+    if (trace_path.empty() || !IsFlowControlTraceEnabled() || CompactNexusTrace())
     {
         return;
     }
@@ -2974,7 +3002,7 @@ void UbUtils::CbfcCreditRestoreTraceNotify(uint32_t nodeId,
                                            const std::vector<int32_t>& creditCells,
                                            uint32_t creditCellBytes)
 {
-    if (trace_path.empty() || !IsFlowControlTraceEnabled())
+    if (trace_path.empty() || !IsFlowControlTraceEnabled() || CompactNexusTrace())
     {
         return;
     }
@@ -3012,6 +3040,23 @@ void UbUtils::CbfcCreditLevelNotify(uint32_t nodeId,
     {
         return;
     }
+    if (CompactNexusTrace())
+    {
+        auto sw = NodeList::GetNode(nodeId)->GetObject<UbSwitch>();
+        if (sw == nullptr || sw->FindNexusRnicPciePort() != portId)
+        {
+            return;
+        }
+        const auto fileName = trace_path + "runlog/NexusCredit_node_" + to_string(nodeId) +
+                              "_port_" + to_string(portId) + ".csv";
+        AppendCsvRow(fileName,
+                     "time_ps,vl,available_credit_bytes,delta_credit_bytes",
+                     CsvRow({to_string(Simulator::Now().GetPicoSeconds()),
+                             to_string(vl),
+                             CreditBytes(availableCredits, creditCellBytes),
+                             CreditBytes(deltaCredits, creditCellBytes)}));
+        return;
+    }
     string fileName = trace_path + "runlog/CbfcTrace_node_" + to_string(nodeId) + "_port_" + to_string(portId) + ".csv";
     AppendCsvRow(fileName,
                  "time_ps,event,action,reason,vl,available_credit_bytes,next_packet_bytes,delta_credit_bytes,trigger_threshold_bytes,emit_min_pending_bytes,credit_bytes,pending_credit_bytes,send_credit_bytes,credit_cell_bytes",
@@ -3040,7 +3085,7 @@ void UbUtils::CbfcControlSendNotify(uint32_t nodeId,
                                     const std::vector<int32_t>& sendCreditCells,
                                     uint32_t creditCellBytes)
 {
-    if (trace_path.empty() || !IsFlowControlTraceEnabled())
+    if (trace_path.empty() || !IsFlowControlTraceEnabled() || CompactNexusTrace())
     {
         return;
     }
@@ -3122,6 +3167,10 @@ void UbUtils::DcqcnSenderStateNotify(uint32_t nodeId,
                                      uint32_t byteRecoveryEvents)
 {
     if (trace_path.empty() || !IsCongestionControlTraceEnabled())
+    {
+        return;
+    }
+    if (std::string_view(reason) == "IDLE" && !CompactNexusTrace())
     {
         return;
     }
@@ -5155,7 +5204,7 @@ void UbUtils::TopoTraceConnect()
                 ldstInstance->TraceConnectWithoutContext("FirstPacketSendsNotify", MakeCallback(LdstThreadFirstPacketSendsNotify));
                 ldstInstance->TraceConnectWithoutContext("LastPacketSendsNotify", MakeCallback(LdstThreadLastPacketSendsNotify));
             }
-            if (RecordTraceEnabled) {
+            if (RecordTraceEnabled && !CompactNexusTrace()) {
                 auto ldstApi = ubCtrl->GetUbFunction()->GetUbLdstApi();
                 ldstApi->TraceConnectWithoutContext("LdstRecvNotify", MakeCallback(LdstRecvNotify));
             }
@@ -5165,7 +5214,7 @@ void UbUtils::TopoTraceConnect()
             }
         }
 
-        if (queueTraceEnabled) {
+        if (queueTraceEnabled && !CompactNexusTrace()) {
             uint32_t DevicesNum = node->GetNDevices();
             for (uint32_t i = 0; i < DevicesNum; i++) {
                 Ptr<UbPort> port = DynamicCast<UbPort>(node->GetDevice(i));

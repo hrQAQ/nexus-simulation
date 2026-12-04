@@ -1,0 +1,13 @@
+build: "./ns3 build -j 16 ub-quick-example"
+runner: "run.py --simulator build/scratch/ns3.44-ub-quick-example --output RUN_ROOT"
+batches:
+  - groups: [short, short-full, cluster-probe]
+    max_parallel_simulations: 3
+  - groups: [step, perf5, perf10, sustained, cluster]
+    max_parallel_simulations: 4
+    cluster_wall_timeout_seconds: 360
+  - groups: [cluster-2ms]
+    condition: "Only after a full cluster case reaches its wall-clock limit."
+analysis: "analyze.py RUN_ROOT OUTPUT_ROOT --jobs 2"
+figures: "plot.py OUTPUT_ROOT"
+tables: "report_tables.py OUTPUT_ROOT"

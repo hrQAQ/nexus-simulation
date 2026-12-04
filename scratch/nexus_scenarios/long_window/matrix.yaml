@@ -1,0 +1,268 @@
+{
+  "cases": [
+    {
+      "group": "short",
+      "workload": "w1",
+      "baseline": "b2",
+      "load_end_us": 120,
+      "stop_ms": 5,
+      "run_id": "short-w1-b2"
+    },
+    {
+      "group": "short-full",
+      "workload": "w1",
+      "baseline": "b2",
+      "load_end_us": 120,
+      "stop_ms": 5,
+      "run_id": "short-full-w1-b2"
+    },
+    {
+      "group": "step",
+      "workload": "w1",
+      "baseline": "b1",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w1-b1"
+    },
+    {
+      "group": "step",
+      "workload": "w1",
+      "baseline": "b2",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w1-b2"
+    },
+    {
+      "group": "step",
+      "workload": "w1",
+      "baseline": "b3",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w1-b3"
+    },
+    {
+      "group": "step",
+      "workload": "w1",
+      "baseline": "b4",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w1-b4"
+    },
+    {
+      "group": "step",
+      "workload": "w2",
+      "baseline": "b1",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w2-b1"
+    },
+    {
+      "group": "step",
+      "workload": "w2",
+      "baseline": "b2",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w2-b2"
+    },
+    {
+      "group": "step",
+      "workload": "w2",
+      "baseline": "b3",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w2-b3"
+    },
+    {
+      "group": "step",
+      "workload": "w2",
+      "baseline": "b4",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w2-b4"
+    },
+    {
+      "group": "step",
+      "workload": "w3",
+      "baseline": "b1",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w3-b1"
+    },
+    {
+      "group": "step",
+      "workload": "w3",
+      "baseline": "b2",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w3-b2"
+    },
+    {
+      "group": "step",
+      "workload": "w3",
+      "baseline": "b3",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w3-b3"
+    },
+    {
+      "group": "step",
+      "workload": "w3",
+      "baseline": "b4",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "step-w3-b4"
+    },
+    {
+      "group": "sustained",
+      "workload": "w1",
+      "baseline": "b1",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w1-b1"
+    },
+    {
+      "group": "sustained",
+      "workload": "w1",
+      "baseline": "b2",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w1-b2"
+    },
+    {
+      "group": "sustained",
+      "workload": "w1",
+      "baseline": "b3",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w1-b3"
+    },
+    {
+      "group": "sustained",
+      "workload": "w1",
+      "baseline": "b4",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w1-b4"
+    },
+    {
+      "group": "sustained",
+      "workload": "w3",
+      "baseline": "b1",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w3-b1"
+    },
+    {
+      "group": "sustained",
+      "workload": "w3",
+      "baseline": "b2",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w3-b2"
+    },
+    {
+      "group": "sustained",
+      "workload": "w3",
+      "baseline": "b3",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w3-b3"
+    },
+    {
+      "group": "sustained",
+      "workload": "w3",
+      "baseline": "b4",
+      "load_end_us": 20000,
+      "stop_ms": 22,
+      "run_id": "sustained-w3-b4"
+    },
+    {
+      "group": "cluster-probe",
+      "workload": "cluster",
+      "baseline": "b2",
+      "load_end_us": 1000,
+      "stop_ms": 3,
+      "run_id": "cluster-probe-cluster-b2"
+    },
+    {
+      "group": "cluster",
+      "workload": "cluster",
+      "baseline": "b1",
+      "load_end_us": 5000,
+      "stop_ms": 7,
+      "run_id": "cluster-cluster-b1"
+    },
+    {
+      "group": "cluster",
+      "workload": "cluster",
+      "baseline": "b2",
+      "load_end_us": 5000,
+      "stop_ms": 7,
+      "run_id": "cluster-cluster-b2"
+    },
+    {
+      "group": "cluster",
+      "workload": "cluster",
+      "baseline": "b3",
+      "load_end_us": 5000,
+      "stop_ms": 7,
+      "run_id": "cluster-cluster-b3"
+    },
+    {
+      "group": "cluster",
+      "workload": "cluster",
+      "baseline": "b4",
+      "load_end_us": 5000,
+      "stop_ms": 7,
+      "run_id": "cluster-cluster-b4"
+    },
+    {
+      "group": "cluster-2ms",
+      "workload": "cluster",
+      "baseline": "b1",
+      "load_end_us": 2000,
+      "stop_ms": 4,
+      "run_id": "cluster-2ms-cluster-b1"
+    },
+    {
+      "group": "cluster-2ms",
+      "workload": "cluster",
+      "baseline": "b2",
+      "load_end_us": 2000,
+      "stop_ms": 4,
+      "run_id": "cluster-2ms-cluster-b2"
+    },
+    {
+      "group": "cluster-2ms",
+      "workload": "cluster",
+      "baseline": "b3",
+      "load_end_us": 2000,
+      "stop_ms": 4,
+      "run_id": "cluster-2ms-cluster-b3"
+    },
+    {
+      "group": "cluster-2ms",
+      "workload": "cluster",
+      "baseline": "b4",
+      "load_end_us": 2000,
+      "stop_ms": 4,
+      "run_id": "cluster-2ms-cluster-b4"
+    },
+    {
+      "group": "perf5",
+      "workload": "w1",
+      "baseline": "b2",
+      "load_end_us": 5000,
+      "stop_ms": 7,
+      "run_id": "perf5-w1-b2"
+    },
+    {
+      "group": "perf10",
+      "workload": "w1",
+      "baseline": "b2",
+      "load_end_us": 10000,
+      "stop_ms": 12,
+      "run_id": "perf10-w1-b2"
+    }
+  ]
+}
