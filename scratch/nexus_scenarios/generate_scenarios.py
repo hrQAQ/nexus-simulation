@@ -346,27 +346,51 @@ def build_scenario(name, profile, vc_mode, senders, baseline=None):
 
 
 def main():
+    from workloads.download_traces import DEFAULT_DIR
+    from workloads import REAL_SCENARIOS
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulator", type=Path, required=True, help="Built ub-quick-example")
     parser.add_argument("--output", type=Path, default=ROOT / "cases")
-    parser.add_argument("--scenario", nargs="+", choices=SCENARIOS, default=SCENARIOS)
+    parser.add_argument("--scenario", nargs="+", choices=SCENARIOS + REAL_SCENARIOS)
     parser.add_argument("--profile", nargs="+", choices=PROFILES, default=["gen4_200g"])
     parser.add_argument("--vc-mode", nargs="+", choices=VC_MODES, default=["single_vc0"])
     parser.add_argument("--baseline", nargs="+", choices=BASELINES,
                         help="Enable a baseline preset, writing cases under its baseline name")
     parser.add_argument("--senders", type=int, choices=range(2, 5), default=3)
+    parser.add_argument("--workload-mode", choices=("synthetic", "real_trace"), default="synthetic")
+    parser.add_argument("--trace-directory", type=Path, default=DEFAULT_DIR)
+    parser.add_argument("--workload-seed", type=int, default=1)
+    parser.add_argument("--load-window-us", type=int, default=750)
+    parser.add_argument("--kv-chunk-kib", type=int, choices=(64, 128, 256), default=128)
+    parser.add_argument("--hp-only", action="store_true")
     args = parser.parse_args()
+    real = args.workload_mode == "real_trace"
+    allowed = REAL_SCENARIOS if real else SCENARIOS
+    scenarios = args.scenario or allowed
+    if any(name not in allowed for name in scenarios):
+        parser.error("Scenario does not support the selected workload mode")
+    if real and (not args.baseline or not 500 <= args.load_window_us <= 1000):
+        parser.error("Real trace mode requires a baseline and a 500–1000 µs window")
+    if args.hp_only and not real:
+        parser.error("--hp-only requires real_trace workload mode")
     catalog = runtime_defaults(args.simulator.resolve(strict=True))
-    for name in dict.fromkeys(args.scenario):
+    for name in dict.fromkeys(scenarios):
         for profile in dict.fromkeys(args.profile):
             modes = args.baseline or args.vc_mode
             for mode in dict.fromkeys(modes):
                 baseline = mode if args.baseline else None
                 vc_mode = BASELINES[baseline][0] if baseline else mode
                 path = args.output / name / profile / mode
-                build_scenario(name, profile, vc_mode, args.senders, baseline).write(
-                    path, name, profile, catalog
-                )
+                if real:
+                    from workloads.real_scenarios import build_real_scenario
+
+                    case = build_real_scenario(name, profile, vc_mode, args.senders, baseline,
+                                               args.trace_directory.resolve(), args.workload_seed,
+                                               args.load_window_us, args.kv_chunk_kib, args.hp_only)
+                else:
+                    case = build_scenario(name, profile, vc_mode, args.senders, baseline)
+                case.write(path, name, profile, catalog)
                 print(path)
 
 

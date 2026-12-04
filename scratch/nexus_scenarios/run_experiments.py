@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from generate_scenarios import BASELINES, HEADERS, PROFILES, ROOT, SCENARIOS, VC_MODES, write_csv
+from workloads import REAL_SCENARIOS
 
 
 def run_case(simulator, source, destination, seed, stop_ms, timeout, fc_model):
@@ -28,6 +29,9 @@ def run_case(simulator, source, destination, seed, stop_ms, timeout, fc_model):
         try:
             for filename in (*HEADERS, "case.json", "network_attribute.txt"):
                 shutil.copy2(source / filename, destination / filename)
+            if result.get("workload_mode") == "real_trace":
+                shutil.copy2(source / "trace_audit.json", destination / "trace_audit.json")
+                timeout = min(timeout, 240 if result["scenario"] == REAL_SCENARIOS[-1] else 120)
             process = subprocess.run(command, cwd=destination, stdout=log,
                                      stderr=subprocess.STDOUT, timeout=timeout, check=False)
             result.update(returncode=process.returncode,
@@ -51,7 +55,7 @@ def main():
     parser.add_argument("--simulator", required=True, type=Path)
     parser.add_argument("--cases", type=Path, default=ROOT / "cases")
     parser.add_argument("--output", type=Path, required=True, help="New batch directory")
-    parser.add_argument("--scenario", nargs="+", choices=SCENARIOS, default=SCENARIOS)
+    parser.add_argument("--scenario", nargs="+", choices=SCENARIOS + REAL_SCENARIOS, default=SCENARIOS)
     parser.add_argument("--profile", nargs="+", choices=PROFILES, default=["gen4_200g"])
     parser.add_argument("--vc-mode", nargs="+", choices=VC_MODES, default=["single_vc0"])
     parser.add_argument("--seed", nargs="+", type=int, default=[1])
@@ -64,6 +68,8 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or min(args.jobs, args.stop_ms, min(args.seed), args.timeout) <= 0:
         parser.error("jobs, stop-ms, seeds and timeout must be positive")
+    if any(name in REAL_SCENARIOS for name in args.scenario) and args.jobs > 6:
+        parser.error("Real workloads allow up to six simultaneous simulations")
     simulator = args.simulator.resolve(strict=True)
     batch = args.output.resolve()
     matrix = dict.fromkeys(itertools.product(args.scenario, args.profile, args.baseline or args.vc_mode, args.seed))

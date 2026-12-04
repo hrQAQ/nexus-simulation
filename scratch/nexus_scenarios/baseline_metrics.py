@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import mean
 
 from generate_scenarios import BASELINES, PROFILES, SCENARIOS, read_csv, write_csv
+from workloads import REAL_SCENARIOS
 from parse_metrics import (PS_PER_MS, PS_PER_US, case_dirs, collect_pfc, collect_s1_samples,
                            collect_tasks, percentile, trace_rows)
 
@@ -15,7 +16,11 @@ ROLE_NAMES = {"HP": "hp", "LP": "lp", "victim": "cross_leaf"}
 PORT_FIELDS = (
     "scenario,profile,baseline,rng_run,node,port,metric,scope,value"
 )
-SCENARIO_NAMES = dict(zip(SCENARIOS, ("W1", "W2", "W3", "Cluster")))
+SCENARIO_NAMES = {
+    name: label
+    for scenarios in (SCENARIOS, REAL_SCENARIOS)
+    for name, label in zip(scenarios, ("W1", "W2", "W3", "Cluster"))
+}
 
 
 def receive_payload(case, window, roles):
@@ -89,6 +94,39 @@ def credit_metrics(path, window, initial, lane):
 def actual_pause_frames(pfc):
     # A port without a counter row has never transmitted a pause frame.
     return pfc[9] or 0
+
+
+def application_metrics(case, tasks):
+    """Measure whole collectives and requests only after every labeled task completes."""
+    tasks_by_id = {task[0]: task for task in tasks}
+    releases = {int(row["taskId"]): int(row["delay"][:-2]) / 1000
+                for row in read_csv(case / "traffic.csv") if not row["dependOnPhases"]}
+    grouped = defaultdict(list)
+    for label in read_csv(case / "flow_labels.csv"):
+        for key in ("collective_iter", "req_id"):
+            if label.get(key):
+                grouped[key, label[key]].append(tasks_by_id[int(label["taskId"])])
+    durations = defaultdict(list)
+    for (key, group), members in grouped.items():
+        if any(task[11] is None for task in members):
+            continue
+        if key == "req_id":
+            start = min(releases[task[0]] for task in members)
+        else:
+            start = min(task[9] for task in members)
+            durations[group.split(":", 1)[0]].append(max(task[10] for task in members) - start)
+        durations[key].append(max(task[10] for task in members) - start)
+    result = {}
+    for key, prefix in (("collective_iter", "cct"), ("ring", "ring_cct"), ("moe", "moe_cct"),
+                        ("req_id", "req_kv")):
+        values = durations[key]
+        result.update({
+            f"{prefix}_complete_groups": len(values),
+            f"{prefix}_mean_us": mean(values) if values else None,
+            f"{prefix}_p95_us": percentile(values, 95),
+            f"{prefix}_p99_us": percentile(values, 99),
+        })
+    return result
 
 
 def summarize(case):
@@ -173,8 +211,8 @@ def summarize(case):
     result.update(rnic_count=len(rnic_pause), rnic_tx_pfc_pause_frames=frames,
                   rnic_pause_fraction=max(frac for _, frac in rnic_pause),
                   rnic_pause_kpps=frames * PS_PER_MS / window,
-                  leaf_tx_pfc_pause_frames=leaf_frames if scenario == SCENARIOS[3] else None,
-                  leaf_uplink_tx_pfc_pause_frames=leaf_uplink_frames if scenario == SCENARIOS[3] else None,
+                  leaf_tx_pfc_pause_frames=leaf_frames if scenario in (SCENARIOS[-1], REAL_SCENARIOS[-1]) else None,
+                  leaf_uplink_tx_pfc_pause_frames=leaf_uplink_frames if scenario in (SCENARIOS[-1], REAL_SCENARIOS[-1]) else None,
                   rnic_host_cc_marks=host_cc_marks,
                   vc0_min_fraction=min(r[0] for r in credit_results) if baseline != "b4" else None,
                   vc0_zero_fraction=max(r[1] for r in credit_results) if baseline != "b4" else None,
@@ -183,6 +221,8 @@ def summarize(case):
                   oracle_hp_vl_zero_fraction=max(r[1] for r in credit_results) if baseline == "b4" else None,
                   hp_credit_block_events=sum(r[3] for r in credit_results),
                   lp_credit_block_events=sum(r[4] for r in credit_results))
+    if config.get("workload_mode") == "real_trace":
+        result.update(application_metrics(case, tasks))
     return result, rows
 
 
@@ -196,7 +236,8 @@ def plot(results, output, profile):
     for row in results:
         if row["profile"] == profile:
             selected[row["scenario"], row["baseline"]].append(row)
-    scenarios = [s for s in SCENARIOS if any((s, b) in selected for b in BASELINES)]
+    scenarios = [s for s in SCENARIO_NAMES if any((s, b) in selected for b in BASELINES)]
+    is_real = any(s in REAL_SCENARIOS for s in scenarios)
     colors = ("#374F67", "#A34C29", "#007E86", "#8063AD")
     panels = (
         ("hp_gbps", "HP goodput (Gb/s)", "(a)", 1),
@@ -204,14 +245,20 @@ def plot(results, output, profile):
         ("rnic_tx_pfc_pause_frames", "RNIC TX PFC pause frames", "(c)", 1),
         ("vc0_below_packet_fraction", "VC0 below packet budget (%)", "(d)", 100),
     )
+    if is_real:
+        panels += (
+            ("cct_mean_us", "Collective completion time (µs)", "(e)", 1),
+            ("req_kv_p99_us", "Request KV p99 (µs)", "(f)", 1),
+        )
     plt.rcParams.update({"font.size": 9, "pdf.fonttype": 42, "axes.spines.top": False,
                          "axes.spines.right": False, "axes.labelcolor": "#202A32"})
-    figure, axes = plt.subplots(2, 2, figsize=(7.4, 4.8), layout="constrained")
+    figure, axes = plt.subplots(2, 3 if is_real else 2,
+                                figsize=(11.2 if is_real else 7.4, 4.8), layout="constrained")
     for ax, (field, ylabel, panel, multiplier) in zip(axes.flat, panels):
         for j, (baseline, color) in enumerate(zip(BASELINES, colors)):
             for i, scenario in enumerate(scenarios):
                 group = selected[scenario, baseline]
-                values = [row[field] * multiplier for row in group if row[field] is not None]
+                values = [row[field] * multiplier for row in group if row.get(field) is not None]
                 if not values:
                     continue
                 x = i + 0.2 * (j - 1.5)
@@ -247,7 +294,9 @@ def main():
         results.append(summary)
         ports.extend(rows)
     args.output.mkdir(parents=True, exist_ok=True)
-    write_csv(args.output / "baseline_summary.csv", ",".join(results[0]), (r.values() for r in results))
+    fields = dict.fromkeys(key for row in results for key in row)
+    write_csv(args.output / "baseline_summary.csv", ",".join(fields),
+              ([row.get(key) for key in fields] for row in results))
     write_csv(args.output / "baseline_ports.csv", PORT_FIELDS, ports)
     figures = args.output / "figures"
     figures.mkdir(exist_ok=True)
