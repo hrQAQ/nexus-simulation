@@ -61,6 +61,7 @@ def collect_tasks(case, window):
     recognized = {
         "WQE Starts": "start", "WQE Completes": "finish",
         "MEM Task Starts": "start", "MEM Task Completes": "finish",
+        "COMPUTE Task Starts": "start", "COMPUTE Task Completes": "finish",
     }
     for stem, path in trace_paths(case / "runlog", "TaskTrace").items():
         node = int(stem.rsplit("_", 1)[1])
@@ -87,11 +88,12 @@ def collect_tasks(case, window):
             raise ValueError(f"Task {task_id} has a completion before its start")
         flow = (label["flowId"], label["role"], int(label["victim"]), label["workload"],
                 src, dst, int(row["priority"]))
-        flows[flow].append((start, duration, payload))
+        if row["opType"] != "COMPUTE":
+            flows[flow].append((start, duration, payload))
         tasks.append((task_id, *flow, payload, start / PS_PER_US if start is not None else None,
                       finish / PS_PER_US if finish is not None else None,
                       duration / PS_PER_US if duration is not None else None,
-                      8000 * payload / duration if duration else None))
+                      8000 * payload / duration if duration and row["opType"] != "COMPUTE" else None))
 
     summaries = []
     for flow, items in sorted(flows.items()):
