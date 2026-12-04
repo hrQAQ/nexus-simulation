@@ -508,6 +508,7 @@ UbHostDcqcn::OnSenderTransportIdle()
         return;
     }
 
+    TraceSenderState("IDLE");
     ReleaseHostActiveFlow();
     CancelTrackedEvent(m_rateIncreaseEvent, m_rateIncreaseTrackedEvents);
     CancelTrackedEvent(m_alphaEvent, m_alphaTrackedEvents);
