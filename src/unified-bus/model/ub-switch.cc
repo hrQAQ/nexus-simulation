@@ -38,6 +38,22 @@ MakeIngressFlowControlEventContext(Ptr<Packet> packet,
     };
 }
 
+bool
+UsesCbfc(Ptr<UbPort> port)
+{
+    const auto type = port->GetConfiguredFlowControlType();
+    return type == FcType::CBFC || type == FcType::CBFC_SHARED ||
+           type == FcType::CBFC_SINGLE_VC0;
+}
+
+bool
+UsesPfc(Ptr<UbPort> port)
+{
+    const auto type = port->GetConfiguredFlowControlType();
+    return type == FcType::PFC_FIXED || type == FcType::PFC_DYNAMIC ||
+           type == FcType::PFC_DYNAMIC_PAPER;
+}
+
 uint16_t
 Cna24ToRoutingPortId(uint32_t cna)
 {
@@ -252,7 +268,7 @@ void UbSwitch::InitRoutingProcess(Ptr<Node> node)
 /**
  * @brief Init UbNode, create algorithm, queueManager, fc and so on
  */
-void UbSwitch::Init()
+void UbSwitch::Init(const std::map<uint32_t, UbPortFlowControlConfig>& portFlowControl)
 {
     auto node = GetObject<Node>();
     m_portsNum = node->GetNDevices();
@@ -263,7 +279,7 @@ void UbSwitch::Init()
 
     InitAllocator(node);
     InitQueueManager(node);
-    InitNodePortsFlowControl();
+    InitNodePortsFlowControl(portFlowControl);
     InitRoutingProcess(node);
 }
 
@@ -311,7 +327,8 @@ void UbSwitch::DoDispose()
 /**
  * @brief Init flow control for each port
  */
-void UbSwitch::InitNodePortsFlowControl()
+void UbSwitch::InitNodePortsFlowControl(
+    const std::map<uint32_t, UbPortFlowControlConfig>& overrides)
 {
     NS_LOG_DEBUG("[UbSwitch InitNodePortsFlowControl] m_portsNum: " << m_portsNum
                 << " m_flowControlType: " << static_cast<int>(m_flowControlType));
@@ -319,7 +336,15 @@ void UbSwitch::InitNodePortsFlowControl()
     for (uint32_t pidx = 0; pidx < m_portsNum; pidx++) {
         Ptr<UbPort> port = DynamicCast<ns3::UbPort>(GetObject<Node>()->GetDevice(pidx));
         ApplyLocalPortFlowControlConfig(port);
-        port->CreateAndInitFc(m_flowControlType);
+        const auto override = overrides.find(pidx);
+        if (override == overrides.end())
+        {
+            port->CreateAndInitFc(m_flowControlType);
+        }
+        else
+        {
+            port->CreateAndInitFc(override->second.type, override->second.initialCreditCells, true);
+        }
     }
 }
 
@@ -513,7 +538,7 @@ UbSwitch::FinalizeForwardedPacketEnqueue(Ptr<Packet> packet,
         m_congestionCtrl->OnSwitchPostEnqueue(inPort, outPort, packet);
     }
 
-    if (IsPFCEnable()) {
+    if (UsesPfc(recvPort)) {
         recvPort->GetFlowControl()->OnIngressEnqueued(
             MakeIngressFlowControlEventContext(packet,
                                                GetOrCreateVoq(outPort, priority, inPort),
@@ -724,19 +749,19 @@ void UbSwitch::SwitchHandlePacket(Ptr<UbPort> port, Ptr<Packet> packet)
             port->GetFlowControl()->OnControlFrameReceived(packet);
             break;
         case UB_URMA_DATA_PACKET:
-            if (IsCBFCEnable() || IsCBFCSharedEnable()) {
+            if (UsesCbfc(port)) {
                 port->GetFlowControl()->OnDataPacketReceived(packet);
             }
             HandleURMADataPacket(port, packet);
             break;
         case UB_LDST_DATA_PACKET:
-            if (IsCBFCEnable() || IsCBFCSharedEnable()) {
+            if (UsesCbfc(port)) {
                 port->GetFlowControl()->OnDataPacketReceived(packet);
             }
             HandleLdstDataPacket(port, packet);
             break;
         case UB_CTP_DATA_PACKET:
-            if (IsCBFCEnable() || IsCBFCSharedEnable()) {
+            if (UsesCbfc(port)) {
                 port->GetFlowControl()->OnDataPacketReceived(packet);
             }
             HandleCtpDataPacket(port, packet);
@@ -828,7 +853,7 @@ bool UbSwitch::SinkTpDataPacket(Ptr<UbPort> port, Ptr<Packet> packet, const Pars
     }
     // Sink
     NS_LOG_DEBUG("[UbPort recv] Pkt tb is local");
-    if (IsCBFCEnable() || IsCBFCSharedEnable()) {
+    if (UsesCbfc(port)) {
         port->GetFlowControl()->OnIngressEnqueued(
             MakeIngressFlowControlEventContext(packet,
                                                nullptr,
@@ -902,7 +927,7 @@ bool UbSwitch::SinkLdstDataPacket(Ptr<UbPort> port, Ptr<Packet> packet, const Pa
                         "LDST destination endpoint port does not match the receiving UB port");
     }
     // Sink Packet
-    if (IsCBFCEnable() || IsCBFCSharedEnable()) {
+    if (UsesCbfc(port)) {
         port->GetFlowControl()->OnIngressEnqueued(
             MakeIngressFlowControlEventContext(packet,
                                                nullptr,
@@ -947,7 +972,7 @@ bool UbSwitch::SinkCtpDataPacket(Ptr<UbPort> port, Ptr<Packet> packet, const Par
                         "port");
     }
 
-    if (IsCBFCEnable() || IsCBFCSharedEnable()) {
+    if (UsesCbfc(port)) {
         port->GetFlowControl()->OnIngressEnqueued(
             MakeIngressFlowControlEventContext(packet,
                                                nullptr,
@@ -1367,13 +1392,13 @@ UbSwitch::HandleLastAck(Ptr<UbPort> port, Ptr<Packet> packet)
         TraceReliableReroutingLastAck(packet, node->GetId(), port->GetIfIndex(), "lastack_format_rejected");
         return;
     }
-    if (IsCBFCEnable() || IsCBFCSharedEnable())
+    if (UsesCbfc(port))
     {
         port->GetFlowControl()->OnDataPacketReceived(packet);
     }
     if (message.destinationNode == node->GetId())
     {
-        if (IsCBFCEnable() || IsCBFCSharedEnable())
+        if (UsesCbfc(port))
         {
             port->GetFlowControl()->OnIngressEnqueued(MakeIngressFlowControlEventContext(
                 packet, nullptr, port->GetIfIndex(), port->GetIfIndex(), 1));

@@ -3,6 +3,7 @@
 #define UB_SWITCH_H
 #include "ns3/ub-ldst-packet-utils.h"
 
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -29,7 +30,15 @@ enum class FcType {
     PFC_FIXED,
     PFC_DYNAMIC,
     PFC_DYNAMIC_PAPER,
-    NONE  // No flow control
+    NONE, // No flow control
+    CBFC_SINGLE_VC0
+};
+
+struct UbPortFlowControlConfig
+{
+    FcType type;
+    // When supplied, this is the port's total initial TX credit in cells.
+    std::optional<int32_t> initialCreditCells;
 };
 
 typedef enum {
@@ -92,8 +101,9 @@ public:
     // 端口发送完毕，通知交换机出队列
     void NotifySwitchDequeue(uint16_t inPortId, uint32_t outPort, uint32_t priority, Ptr<Packet> p);
 
-    void Init();
-    void InitNodePortsFlowControl();
+    void Init(const std::map<uint32_t, UbPortFlowControlConfig>& portFlowControl = {});
+    void InitNodePortsFlowControl(
+        const std::map<uint32_t, UbPortFlowControlConfig>& overrides = {});
     uint32_t GetVLNum()
     {
         return m_vlNum;

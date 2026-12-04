@@ -130,6 +130,7 @@ build_lib(
                     ${mpi_libraries}
   TEST_SOURCES
     test/ub-test.cc
+    test/ub-nexus-infra-test.cc
     test/ub-transaction-rules-test.cc
     test/ub-transaction-header-extension-test.cc
     test/ub-target-execution-test.cc

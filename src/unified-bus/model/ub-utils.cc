@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -2158,6 +2159,27 @@ void UbUtils::CreateTraceDir()
 }
 
 void
+UbUtils::FlowControlSampleNotify(uint32_t nodeId,
+                                 uint32_t portId,
+                                 uint32_t freeCells,
+                                 uint32_t initialCells,
+                                 uint64_t txPfcPauseFrames)
+{
+    if (trace_path.empty() || !IsFlowControlTraceEnabled())
+    {
+        return;
+    }
+    const auto fileName = trace_path + "runlog/FlowControlSample_node_" + to_string(nodeId) +
+                          "_port_" + to_string(portId) + ".csv";
+    AppendCsvRow(fileName,
+                 "time_ps,vc0_free_cells,vc0_init_cells,tx_pfc_pause_frames",
+                 CsvRow({to_string(Simulator::Now().GetPicoSeconds()),
+                         to_string(freeCells),
+                         to_string(initialCells),
+                         to_string(txPfcPauseFrames)}));
+}
+
+void
 UbUtils::QueueSampleNotify(uint32_t nodeId, uint32_t portId)
 {
     if (trace_path.empty() || !IsQueueTraceEnabled())
@@ -3865,6 +3887,14 @@ UbUtils::CreateTopo(const std::vector<UbStructuredLinkConfig>& links,
         Ptr<UbPort> p2 = DynamicCast<UbPort>(n2->GetDevice(link.port2));
         NS_ABORT_MSG_IF(p1 == nullptr || p2 == nullptr,
                         "structured topology link endpoint is not a unified-bus port");
+        const auto fc1 = p1->GetFlowControl();
+        const auto fc2 = p2->GetFlowControl();
+        const bool single1 = fc1 != nullptr && fc1->GetFcType() == FcType::CBFC_SINGLE_VC0;
+        const bool single2 = fc2 != nullptr && fc2->GetFcType() == FcType::CBFC_SINGLE_VC0;
+        NS_ABORT_MSG_IF(single1 != single2,
+                        "CBFC_SINGLE_VC0 requires matching modes at both ends of link "
+                            << link.node1 << ":" << link.port1 << " <-> " << link.node2 << ":"
+                            << link.port2);
         p1->SetDataRate(DataRate(link.bandwidth));
         p2->SetDataRate(DataRate(link.bandwidth));
         const Time baseDelay(link.delay);
@@ -3927,7 +3957,76 @@ inline void UbUtils::ParseNodeRange(const string &rangeStr, NodeEle nodeEle)
 }
 
 // 创建node
-void UbUtils::CreateNode(const string &filename)
+UbPortFlowControlOverrides
+UbUtils::ReadPortFlowControlConfig(const std::string& filename)
+{
+    UbPortFlowControlOverrides overrides;
+    if (!std::filesystem::exists(filename))
+    {
+        return overrides;
+    }
+
+    Get()->PrintTimestamp("[setup] Load " + DisplayFilename(filename));
+    std::ifstream file(filename);
+    std::string line;
+    const std::vector<std::string> header{"nodeId", "portId", "fcType", "param"};
+    NS_ABORT_MSG_IF(!std::getline(file, line) || SplitCsvRow(line) != header,
+                    filename << ": expected header nodeId,portId,fcType,param");
+    const std::map<std::string, FcType> modes{{"NONE", FcType::NONE},
+                                             {"PFC", FcType::PFC_FIXED},
+                                             {"PFC_DYNAMIC", FcType::PFC_DYNAMIC},
+                                             {"CBFC", FcType::CBFC},
+                                             {"CBFC_SINGLE_VC0", FcType::CBFC_SINGLE_VC0}};
+
+    uint32_t row = 1;
+    const auto parseId = [&filename, &row](const std::string& field) {
+        uint32_t value = 0;
+        const auto end = field.data() + field.size();
+        const auto result = std::from_chars(field.data(), end, value);
+        NS_ABORT_MSG_IF(result.ec != std::errc{} || result.ptr != end,
+                        filename << ":" << row << ": invalid unsigned integer: " << field);
+        return value;
+    };
+
+    while (std::getline(file, line))
+    {
+        ++row;
+        const auto trimmed = TrimField(line);
+        if (trimmed.empty() || trimmed.front() == '#')
+        {
+            continue;
+        }
+        auto fields = SplitCsvRow(line);
+        NS_ABORT_MSG_IF(fields.size() < 3 || fields.size() > 4,
+                        filename << ":" << row << ": expected 3 or 4 columns");
+        const auto nodeId = parseId(fields[0]);
+        const auto portId = parseId(fields[1]);
+        auto& modeName = fields[2];
+        std::transform(modeName.begin(), modeName.end(), modeName.begin(), [](unsigned char c) {
+            return std::toupper(c);
+        });
+        const auto mode = modes.find(modeName);
+        NS_ABORT_MSG_IF(mode == modes.end(), filename << ":" << row << ": unknown mode " << modeName);
+
+        UbPortFlowControlConfig config{mode->second, std::nullopt};
+        if (fields.size() == 4 && !fields[3].empty())
+        {
+            NS_ABORT_MSG_IF(config.type != FcType::CBFC && config.type != FcType::CBFC_SINGLE_VC0,
+                            filename << ":" << row << ": param is only valid for CBFC");
+            // param is the total transmit budget in cells, not a byte count.
+            const auto cells = parseId(fields[3]);
+            NS_ABORT_MSG_IF(cells > std::numeric_limits<int32_t>::max(),
+                            filename << ":" << row << ": param exceeds the CBFC cell limit");
+            config.initialCreditCells = static_cast<int32_t>(cells);
+        }
+        const bool inserted = overrides[nodeId].emplace(portId, config).second;
+        NS_ABORT_MSG_IF(!inserted, filename << ":" << row << ": duplicate nodeId,portId");
+    }
+    NS_ABORT_MSG_IF(file.bad(), "Read error in " << filename);
+    return overrides;
+}
+
+void UbUtils::CreateNode(const string& filename, const UbPortFlowControlOverrides& overrides)
 {
     PrintTimestamp("[setup] Load " + DisplayFilename(filename));
     nodeEle_map.clear();
@@ -3981,13 +4080,24 @@ void UbUtils::CreateNode(const string &filename)
             nodeEle.systemIdStr.empty() ? 0 : static_cast<uint32_t>(stoul(nodeEle.systemIdStr)),
         });
     }
-    CreateNode(nodes);
+    CreateNode(nodes, overrides);
 }
 
 void
-UbUtils::CreateNode(const std::vector<UbStructuredNodeConfig>& nodes)
+UbUtils::CreateNode(const std::vector<UbStructuredNodeConfig>& nodes,
+                    const UbPortFlowControlOverrides& overrides)
 {
     const uint32_t firstNodeId = NodeList::GetNNodes();
+    for (const auto& [nodeId, ports] : overrides)
+    {
+        NS_ABORT_MSG_IF(nodeId < firstNodeId || nodeId - firstNodeId >= nodes.size(),
+                        "port_fc.csv refers to unknown node " << nodeId);
+        for (const auto& [portId, config] : ports)
+        {
+            NS_ABORT_MSG_IF(portId >= nodes[nodeId - firstNodeId].portCount,
+                            "port_fc.csv refers to unknown port " << nodeId << ":" << portId);
+        }
+    }
     for (std::size_t index = 0; index < nodes.size(); ++index)
     {
         const auto& nodeConfig = nodes[index];
@@ -4022,7 +4132,15 @@ UbUtils::CreateNode(const std::vector<UbStructuredNodeConfig>& nodes)
             port->SetAddress(Mac48Address::Allocate());
             node->AddDevice(port);
         }
-        sw->Init();
+        const auto portOverrides = overrides.find(nodeConfig.nodeId);
+        if (portOverrides == overrides.end())
+        {
+            sw->Init();
+        }
+        else
+        {
+            sw->Init(portOverrides->second);
+        }
         auto cc = UbCongestionControl::Create(UB_SWITCH);
         cc->OnSwitchAttached(sw);
         if (!nodeConfig.forwardDelay.empty())
@@ -4433,13 +4551,14 @@ UbUtils::AddRuleRoutingTable(const std::vector<UbPortGroup>& portGroups,
 UbUtils::LinkDelayOffsetStats
 UbUtils::InstallStructuredTopology(const UbStructuredTopologyConfig& config,
                                    Time offsetWindow,
-                                   uint32_t offsetSeed)
+                                   uint32_t offsetSeed,
+                                   const UbPortFlowControlOverrides& overrides)
 {
     NS_ABORT_MSG_IF(NodeList::GetNNodes() != 0,
                     "structured topology installation requires an empty NodeList");
     NS_ABORT_MSG_IF(config.nodes.empty(), "structured topology must contain at least one node");
     PrintTimestamp("[setup] Install structured topology and routing");
-    CreateNode(config.nodes);
+    CreateNode(config.nodes, overrides);
     const LinkDelayOffsetStats offsetStats = CreateTopo(config.links, offsetWindow, offsetSeed);
     if (config.tableNextHopIndex != nullptr)
     {

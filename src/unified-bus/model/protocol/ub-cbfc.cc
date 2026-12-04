@@ -9,6 +9,8 @@
 using namespace utils;
 
 namespace ns3 {
+NS_OBJECT_ENSURE_REGISTERED(UbCbfc);
+
 LogComponent& GetUbFlowControlLogComponent();
 static LogComponent& g_log = GetUbFlowControlLogComponent();
 
@@ -41,6 +43,16 @@ TypeId UbCbfc::GetTypeId(void)
         TypeId("ns3::UbCbfc")
             .SetParent<UbFlowControl>()
             .AddConstructor<UbCbfc>()
+            .AddAttribute("SingleVc0",
+                          "Use one TX/return credit pool and return exact cells in wire slot 0.",
+                          TypeId::ATTR_GET | TypeId::ATTR_CONSTRUCT,
+                          BooleanValue(false),
+                          MakeBooleanAccessor(&UbCbfc::m_singleVc0),
+                          MakeBooleanChecker())
+            .AddTraceSource("Vc0CreditChanged",
+                            "Single-VC0 free and initial transmit credits in cells.",
+                            MakeTraceSourceAccessor(&UbCbfc::m_traceVc0CreditChanged),
+                            "ns3::UbCbfc::Vc0CreditChanged")
             .AddTraceSource("ControlCreditRestoreNotify",
                             "Observed restored control credits at the real flow-control receive path.",
                             MakeTraceSourceAccessor(&UbCbfc::m_traceControlCreditRestoreNotify),
@@ -50,7 +62,7 @@ TypeId UbCbfc::GetTypeId(void)
 
 void UbCbfc::Init(uint8_t flitLen, uint8_t nFlitPerCell, uint8_t retCellGrainDataPacket,
                   uint8_t retCellGrainControlPacket, int32_t portTxfree, int32_t ctrlCrdRtrThldCells,
-                  uint32_t nodeId, uint32_t portId)
+                  uint32_t nodeId, uint32_t portId, std::optional<int32_t> totalInitialCredits)
 {
     // 基础参数配置
     m_cbfcCfg.m_flitLen = flitLen;
@@ -61,8 +73,24 @@ void UbCbfc::Init(uint8_t flitLen, uint8_t nFlitPerCell, uint8_t retCellGrainDat
     IntegerValue val;
     g_ub_vl_num.GetValue(val);
     int ubVlNum = val.Get();
-    m_crdTxfree.resize(ubVlNum, portTxfree);
-    m_crdToReturn.resize(ubVlNum, 0);
+    // The legacy shared-credit subclass retains its reserved-per-VL + shared-pool policy.
+    m_singleVc0 = GetFcType() != FcType::CBFC_SHARED && m_singleVc0;
+    const int poolCount = m_singleVc0 ? 1 : ubVlNum;
+    if (totalInitialCredits)
+    {
+        NS_ABORT_MSG_IF(*totalInitialCredits < 0, "CBFC total credits must be non-negative");
+        portTxfree = *totalInitialCredits / poolCount;
+    }
+    m_crdTxfree.assign(poolCount, portTxfree);
+    if (totalInitialCredits)
+    {
+        // Split a Multi-VC total evenly, assigning any remainder to the lowest VLs.
+        for (int i = 0; i < *totalInitialCredits % poolCount; ++i)
+        {
+            ++m_crdTxfree[i];
+        }
+    }
+    m_crdToReturn.assign(poolCount, 0);
     m_creditBlockedLast.resize(ubVlNum, false);
     m_nodeId = nodeId;
     m_portId = portId;
@@ -92,12 +120,57 @@ void UbCbfc::Init(uint8_t flitLen, uint8_t nFlitPerCell, uint8_t retCellGrainDat
     NS_ABORT_MSG_IF(portTxfree < 0,
                     "CBFC requires non-negative initial transmit credit per VL");
 
-    if (portTxfree == 0)
+    m_vc0InitCredits = m_crdTxfree.front();
+    if (m_vc0InitCredits == 0)
     {
         NS_LOG_WARN("CBFC initial credit is zero on NodeId=" << m_nodeId
                     << " PortId=" << m_portId
                     << " initCreditPerVl=" << portTxfree);
     }
+}
+
+uint32_t
+UbCbfc::GetVc0FreeCredits() const
+{
+    return m_crdTxfree.empty() ? 0 : m_crdTxfree.front();
+}
+
+uint32_t
+UbCbfc::GetVc0InitCredits() const
+{
+    return m_vc0InitCredits;
+}
+
+double
+UbCbfc::GetVc0FreeCreditRatio() const
+{
+    return m_vc0InitCredits == 0 ? 0.0
+                                : static_cast<double>(GetVc0FreeCredits()) / m_vc0InitCredits;
+}
+
+uint32_t
+UbCbfc::CreditIndex(uint32_t vl) const
+{
+    return m_singleVc0 ? 0 : vl;
+}
+
+void
+UbCbfc::NotifyVc0CreditChanged()
+{
+    if (m_singleVc0)
+    {
+        m_traceVc0CreditChanged(GetVc0FreeCredits(), GetVc0InitCredits());
+    }
+}
+
+void
+UbCbfc::RestoreCredits(uint32_t vl, int32_t cells)
+{
+    auto& freeCredits = m_crdTxfree[CreditIndex(vl)];
+    NS_ABORT_MSG_IF(m_singleVc0 && static_cast<uint32_t>(cells) > m_vc0InitCredits - freeCredits,
+                    "Single-VC0 received more credit than it consumed");
+    freeCredits += cells;
+    NotifyVc0CreditChanged();
 }
 
 void UbCbfc::DoDispose()
@@ -119,13 +192,14 @@ bool UbCbfc::IsFcLimited(Ptr<UbIngressQueue> ingressQ)
     NS_LOG_DEBUG("nextPktSize:" << nextPktSize);
 
     int32_t consumeCellNum = ceil((float)nextPktSize / (m_cbfcCfg.m_flitLen * m_cbfcCfg.m_nFlitPerCell));
-    const bool blocked = m_crdTxfree[vl] < consumeCellNum;
+    const int32_t freeCredits = m_crdTxfree[CreditIndex(vl)];
+    const bool blocked = freeCredits < consumeCellNum;
     if (m_creditBlockedLast[vl] != blocked) {
         utils::UbUtils::CbfcStateNotify(m_nodeId,
                                         m_portId,
                                         blocked ? "BLOCK" : "RESUME",
                                         vl,
-                                        m_crdTxfree[vl],
+                                        freeCredits,
                                         nextPktSize,
                                         static_cast<uint32_t>(m_cbfcCfg.m_flitLen) *
                                             m_cbfcCfg.m_nFlitPerCell);
@@ -134,11 +208,11 @@ bool UbCbfc::IsFcLimited(Ptr<UbIngressQueue> ingressQ)
     if (blocked) {
         NS_LOG_INFO("Flow Control Credit Limited,outPort:{" << ingressQ->GetOutPortId() << "} VL:{"
                                                             << vl << "}");
-        NS_LOG_DEBUG("m_crdTxfree[ " << vl << " ]: " << m_crdTxfree[vl]
+        NS_LOG_DEBUG("m_crdTxfree[ " << vl << " ]: " << freeCredits
                                      << "is insufficient");
         return true;
     }
-    NS_LOG_DEBUG("m_crdTxfree[ " << vl << " ]: " << m_crdTxfree[vl]
+    NS_LOG_DEBUG("m_crdTxfree[ " << vl << " ]: " << freeCredits
                                  << "is enough");
 
     return false;
@@ -192,7 +266,7 @@ void UbCbfc::OnIngressEnqueued(const UbFlowControlEventContext& context)
 
 int32_t UbCbfc::GetCrdToReturn(uint8_t vlId)
 {
-    int32_t crdToReturnCell = m_crdToReturn[vlId];
+    int32_t crdToReturnCell = m_crdToReturn[CreditIndex(vlId)];
 
     return crdToReturnCell;
 }
@@ -200,12 +274,12 @@ int32_t UbCbfc::GetCrdToReturn(uint8_t vlId)
 void UbCbfc::SetCrdToReturn(uint8_t vlId, int32_t consumeCell, Ptr<UbPort> targetPort)
 {
     NS_LOG_DEBUG("NodeId: " << targetPort->GetNode()->GetId() << " PortId: " << targetPort->GetIfIndex());
-    int32_t &vlRxbuf = m_crdToReturn[vlId];
-    NS_LOG_DEBUG("before set m_crdToReturn[ " << (uint32_t)vlId << " ]: " << m_crdToReturn[vlId]
+    int32_t &vlRxbuf = m_crdToReturn[CreditIndex(vlId)];
+    NS_LOG_DEBUG("before set m_crdToReturn[ " << (uint32_t)vlId << " ]: " << vlRxbuf
                                               << " consumeCell: " << consumeCell);
 
     vlRxbuf += consumeCell;
-    NS_LOG_DEBUG("after set m_crdToReturn[ " << (uint32_t)vlId << " ]: " << m_crdToReturn[vlId]);
+    NS_LOG_DEBUG("after set m_crdToReturn[ " << (uint32_t)vlId << " ]: " << vlRxbuf);
 }
 
 void UbCbfc::UpdateCrdToReturn(uint8_t vlId, int32_t consumeCell, Ptr<UbPort> targetPort)
@@ -213,13 +287,13 @@ void UbCbfc::UpdateCrdToReturn(uint8_t vlId, int32_t consumeCell, Ptr<UbPort> ta
     NS_LOG_DEBUG("NodeId: " << targetPort->GetNode()->GetId() << " PortId: " << targetPort->GetIfIndex()
                  << " vlId: " << (uint32_t)vlId);
 
-    int32_t &vlRxbuf = m_crdToReturn[vlId];
+    int32_t &vlRxbuf = m_crdToReturn[CreditIndex(vlId)];
     NS_LOG_DEBUG("before set: "
-                 << "m_crdToReturn[ " << (uint32_t)vlId << " ]: " << m_crdToReturn[vlId]);
+                 << "m_crdToReturn[ " << (uint32_t)vlId << " ]: " << vlRxbuf);
     if (vlRxbuf >= consumeCell) {
         vlRxbuf -= consumeCell;
         NS_LOG_DEBUG("after set: "
-                     << "m_crdToReturn[ " << (uint32_t)vlId << " ]: " << m_crdToReturn[vlId]);
+                     << "m_crdToReturn[ " << (uint32_t)vlId << " ]: " << vlRxbuf);
     }
 }
 
@@ -229,11 +303,12 @@ bool UbCbfc::CbfcConsumeCrd(Ptr<Packet> p)
     NS_LOG_DEBUG("NodeId: " << m_nodeId << " PortId: " << m_portId << " pktSize: " << pktSize);
     UbDatalinkPacketHeader pktHeader;
     p->PeekHeader(pktHeader);
-    uint8_t vlId = pktHeader.GetPacketVL();
+    const uint32_t vlId = CreditIndex(pktHeader.GetPacketVL());
     int32_t consumeCellNum = ceil((float)(pktSize) / (m_cbfcCfg.m_flitLen * m_cbfcCfg.m_nFlitPerCell));
     NS_LOG_DEBUG("befor consume, m_crdTxfree[ " << (uint32_t)vlId << " ]: " << m_crdTxfree[vlId]);
     if (m_crdTxfree[vlId] >= consumeCellNum) {
         m_crdTxfree[vlId] -= consumeCellNum;
+        NotifyVc0CreditChanged();
         utils::UbUtils::CbfcCreditLevelNotify(m_nodeId,
                                               m_portId,
                                               "CONSUME",
@@ -259,6 +334,8 @@ bool UbCbfc::CbfcRestoreCrd(Ptr<Packet> p)
     UbDatalinkControlCreditHeader crdHeader =
         UbDataLink::ConsumeCreditHeaderAndRestoreCredits(p, port);
 
+    // Single-VC0 acknowledges exact cells, including credit smaller than the legacy grain.
+    const uint32_t controlGrain = m_singleVc0 ? 1 : m_cbfcCfg.m_retCellGrainControlPacket;
     uint32_t resumeCellGrainNum = 0;
     bool ret = false;
     IntegerValue val;
@@ -273,21 +350,21 @@ bool UbCbfc::CbfcRestoreCrd(Ptr<Packet> p)
         NS_LOG_DEBUG("port m_credits[ " << (uint32_t)index << " ]: " << (uint32_t)port->m_credits[index]);
         restoredCredits.push_back(port->m_credits[index]);
         restoredCreditCells.push_back(static_cast<int32_t>(port->m_credits[index]) *
-                                      m_cbfcCfg.m_retCellGrainControlPacket);
+                                      controlGrain);
     }
 
     for (int index = 0; index < ubVlNum; index++) {
         if (port->m_credits[index] > 0) {
             resumeCellGrainNum = port->m_credits[index];
-            NS_LOG_DEBUG("before resume m_crdTxfree[ " << (uint32_t)index << " ]: " << m_crdTxfree[index]);
-            m_crdTxfree[index] += resumeCellGrainNum * m_cbfcCfg.m_retCellGrainControlPacket;  // 粒度数量 * 粒度大小
+            NS_ABORT_MSG_IF(m_singleVc0 && index != 0,
+                            "Single-VC0 credit returns must use wire slot 0 at both link ends");
+            RestoreCredits(index, resumeCellGrainNum * controlGrain);
             utils::UbUtils::CbfcCreditLevelNotify(m_nodeId,
                                                   m_portId,
                                                   "RESTORE",
                                                   index,
                                                   m_crdTxfree[index],
-                                                  static_cast<int32_t>(resumeCellGrainNum *
-                                                                       m_cbfcCfg.m_retCellGrainControlPacket),
+                                                  static_cast<int32_t>(resumeCellGrainNum * controlGrain),
                                                   static_cast<uint32_t>(m_cbfcCfg.m_flitLen) *
                                                       m_cbfcCfg.m_nFlitPerCell);
             NS_LOG_DEBUG("left m_crdTxfree[ " << (uint32_t)index << " ]: " << m_crdTxfree[index]);
@@ -353,19 +430,20 @@ Ptr<Packet> UbCbfc::BuildControlReturnPacket(uint32_t targetPortId,
     int ubVlNum = val.Get();
     std::vector<int32_t> pendingSnapshot;
     pendingSnapshot.reserve(ubVlNum);
+    const int32_t controlGrain = m_singleVc0 ? 1 : m_cbfcCfg.m_retCellGrainControlPacket;
 
     for (int index = 0; index < ubVlNum; index++) {
-        leftCrdToReturn = GetCrdToReturn(index);
+        leftCrdToReturn = index < static_cast<int>(m_crdToReturn.size()) ? m_crdToReturn[index] : 0;
         pendingSnapshot.push_back(leftCrdToReturn);
         if (leftCrdToReturn >= minPendingCells) {
-            const int32_t pendingGrains = leftCrdToReturn / m_cbfcCfg.m_retCellGrainControlPacket;
+            const int32_t pendingGrains = leftCrdToReturn / controlGrain;
             crdSndGrains = std::min(pendingGrains, static_cast<int32_t>(kMaxCtrlCreditGrainsPerFrame));
             NS_LOG_DEBUG("index: " << (uint32_t)index << " m_cbfcCfg->m_retCellGrainControlPacket: "
                          << (uint32_t)m_cbfcCfg.m_retCellGrainControlPacket
                          << " crdSndGrains: " << crdSndGrains);
             if (crdSndGrains > 0) {
                 port->SetCredits(index, static_cast<uint8_t>(crdSndGrains));
-                UpdateCrdToReturn(index, crdSndGrains * m_cbfcCfg.m_retCellGrainControlPacket, port);
+                UpdateCrdToReturn(index, crdSndGrains * controlGrain, port);
                 shouldReturnCredit = true;
             }
         }
@@ -382,7 +460,7 @@ Ptr<Packet> UbCbfc::BuildControlReturnPacket(uint32_t targetPortId,
     sendCreditCells.reserve(ubVlNum);
     for (int index = 0; index < ubVlNum; ++index) {
         sendCreditCells.push_back(static_cast<int32_t>(port->m_credits[index]) *
-                                  m_cbfcCfg.m_retCellGrainControlPacket);
+                                  controlGrain);
     }
     utils::UbUtils::CbfcControlSendNotify(
         m_nodeId,
@@ -410,9 +488,7 @@ UbCbfc::MaybeBuildControlReturnPacket(uint32_t targetPortId)
 uint8_t
 UbCbfc::SelectPiggybackCreditVl() const
 {
-    IntegerValue val;
-    g_ub_vl_num.GetValue(val);
-    const uint8_t ubVlNum = static_cast<uint8_t>(val.Get());
+    const uint8_t ubVlNum = static_cast<uint8_t>(m_crdToReturn.size());
 
     for (uint8_t offset = 1; offset <= ubVlNum; ++offset) {
         uint8_t candidate = static_cast<uint8_t>((m_lastPiggybackVl + offset) % ubVlNum);
@@ -469,8 +545,10 @@ UbCbfc::RestoreDataPacketCredit(Ptr<Packet> p)
     }
 
     const uint8_t targetVl = header.GetCreditTargetVL();
+    NS_ABORT_MSG_IF(m_singleVc0 && targetVl != 0,
+                    "Single-VC0 piggyback returns must use wire slot 0 at both link ends");
     const int32_t restoreCells = m_cbfcCfg.m_retCellGrainDataPacket;
-    m_crdTxfree[targetVl] += restoreCells;
+    RestoreCredits(targetVl, restoreCells);
     utils::UbUtils::CbfcCreditLevelNotify(m_nodeId,
                                           m_portId,
                                           "RESTORE",
@@ -503,20 +581,22 @@ UbCbfc::ShouldForceControlReturn() const
 void
 UbCbfc::MaybeQueueControlReturn(uint32_t targetPortId)
 {
-    if (!ShouldForceControlReturn()) {
+    // Flush on release in Single-VC0: pausing behind the legacy per-VL threshold
+    // could strand a small shared pool when there is no reverse data for piggybacking.
+    if (!m_singleVc0 && !ShouldForceControlReturn()) {
         return;
     }
     while (Ptr<Packet> cbfcPkt =
                BuildControlReturnPacket(targetPortId,
-                                        m_cbfcCfg.m_retCellGrainControlPacket,
-                                        "force_threshold")) {
+                                        m_singleVc0 ? 1 : m_cbfcCfg.m_retCellGrainControlPacket,
+                                        m_singleVc0 ? "single_vc0_release" : "force_threshold")) {
         SendCrdAck(cbfcPkt, targetPortId);
     }
 }
 
 FcType UbCbfc::GetFcType()
 {
-    return m_fcType;
+    return m_singleVc0 ? FcType::CBFC_SINGLE_VC0 : m_fcType;
 }
 
 

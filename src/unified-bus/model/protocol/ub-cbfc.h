@@ -17,7 +17,13 @@ public:
 
     void Init(uint8_t flitLen, uint8_t nFlitPerCell, uint8_t retCellGrainDataPacket,
               uint8_t retCellGrainControlPacket, int32_t portTxfree, int32_t ctrlCrdRtrThldCells,
-              uint32_t nodeId, uint32_t portId);
+              uint32_t nodeId, uint32_t portId,
+              std::optional<int32_t> totalInitialCredits = std::nullopt);
+
+    /// Free TX credits and initial TX credits, both in cells. For Multi-VC these describe VL0.
+    uint32_t GetVc0FreeCredits() const;
+    uint32_t GetVc0InitCredits() const;
+    double GetVc0FreeCreditRatio() const;
 
     virtual bool IsFcLimited(Ptr<UbIngressQueue> ingressQ) override;
     virtual void OnIngressReleased(const UbFlowControlEventContext& context) override;
@@ -69,6 +75,14 @@ protected:
     static constexpr uint8_t kMaxCtrlCreditGrainsPerFrame = 63;
 
 private:
+    uint32_t CreditIndex(uint32_t vl) const;
+    void RestoreCredits(uint32_t vl, int32_t cells);
+    void NotifyVc0CreditChanged();
+
+    // Single-VC0 is selected at initialization and does not change with credits in flight.
+    bool m_singleVc0{false};
+    uint32_t m_vc0InitCredits{0};
+    TracedCallback<uint32_t, uint32_t> m_traceVc0CreditChanged;
     bool CbfcRestoreCrd(Ptr<Packet> p);
     bool RestoreDataPacketCredit(Ptr<Packet> p);
     uint8_t SelectPiggybackCreditVl() const;

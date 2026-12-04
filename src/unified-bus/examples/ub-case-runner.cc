@@ -478,6 +478,7 @@ BuildScenarioFromConfig(const QuickExampleOptions& options, const RuntimeSelecti
         ParseOffsetWindow(options.linkDelayOffsetWindow, "--link-delay-offset-window");
     UbUtils::Get()->SetComponentsAttribute(configPath + "/network_attribute.txt");
     UbUtils::Get()->CreateTraceDir();
+    const auto portFlowControl = UbUtils::ReadPortFlowControlConfig(configPath + "/port_fc.csv");
     UbUtils::LinkDelayOffsetStats offsetStats;
     if (!options.structuredTopologyFile.empty())
     {
@@ -562,11 +563,12 @@ BuildScenarioFromConfig(const QuickExampleOptions& options, const RuntimeSelecti
         }
         offsetStats = UbUtils::Get()->InstallStructuredTopology(structuredConfig,
                                                                 linkOffsetWindow,
-                                                                options.timingOffsetSeed);
+                                                                options.timingOffsetSeed,
+                                                                portFlowControl);
     }
     else
     {
-        UbUtils::Get()->CreateNode(configPath + "/node.csv");
+        UbUtils::Get()->CreateNode(configPath + "/node.csv", portFlowControl);
         offsetStats = UbUtils::Get()->CreateTopo(configPath + "/topology.csv",
                                                  linkOffsetWindow,
                                                  options.timingOffsetSeed);

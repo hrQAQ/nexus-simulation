@@ -231,7 +231,13 @@ public:
     void IncreaseRcvQueueSize(Ptr<Packet> p, Ptr<UbPort> port);
     void DecreaseRcvQueueSize(Ptr<Packet> p, uint32_t portId);
 
-    void CreateAndInitFc(FcType type);
+    void CreateAndInitFc(FcType type,
+                         std::optional<int32_t> totalInitialCredits = std::nullopt,
+                         bool overrideType = false);
+
+    // Receive dispatch uses the initialized port policy, even if a caller wraps
+    // the flow-control object to observe its callbacks.
+    FcType GetConfiguredFlowControlType() const;
 
     Ptr<UbFlowControl> GetFlowControl()
     {
@@ -361,6 +367,15 @@ private:
 
     void UpdateTxBytes(uint64_t bytes);
 
+    FcType m_configuredFlowControlType{FcType::NONE};
+    void TraceTransmittedPfcPause(Ptr<Packet> packet);
+    void OnVc0CreditChanged(uint32_t freeCells, uint32_t initialCells);
+    void QueueFlowControlSample();
+    void SampleFlowControl();
+    Time m_flowControlSampleInterval;
+    EventId m_flowControlSample;
+    uint64_t m_txPfcPauseFrames{0};
+    TracedCallback<uint32_t, uint32_t, uint16_t, uint64_t> m_traceTxPfcPause;
     void DoDispose() override;
 
     uint32_t m_portId;

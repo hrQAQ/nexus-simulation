@@ -55,6 +55,8 @@ class UbTraceWriterBoundedTest;
 class UbTraceWriterDescriptorLruTest;
 class UbQueueSamplerEventRetentionTest;
 
+using UbPortFlowControlOverrides = std::map<uint32_t, std::map<uint32_t, ns3::UbPortFlowControlConfig>>;
+
 struct UbStructuredNodeConfig
 {
     uint32_t nodeId;
@@ -188,9 +190,12 @@ public:
     static bool IsSystemOwnedByRank(uint32_t systemId, uint32_t currentRank);
 
     // Config-driven builder surface used by ub-quick-example and white-box tests.
-    void CreateNode(const std::string &filename);
+    static UbPortFlowControlOverrides ReadPortFlowControlConfig(const std::string& filename);
 
-    void CreateNode(const std::vector<UbStructuredNodeConfig>& nodes);
+    void CreateNode(const std::string& filename, const UbPortFlowControlOverrides& overrides = {});
+
+    void CreateNode(const std::vector<UbStructuredNodeConfig>& nodes,
+                    const UbPortFlowControlOverrides& overrides = {});
 
     // Loads traffic records and initializes phase-dependency state in UbTrafficGen.
     std::vector<TrafficRecord> LoadTrafficConfig(const std::string &filename);
@@ -251,7 +256,8 @@ public:
 
     LinkDelayOffsetStats InstallStructuredTopology(const UbStructuredTopologyConfig& config,
                                                    ns3::Time offsetWindow,
-                                                   uint32_t offsetSeed);
+                                                   uint32_t offsetSeed,
+                                                   const UbPortFlowControlOverrides& overrides = {});
 
     void CreateTp(const std::string& filename);
 
@@ -361,6 +367,11 @@ public:
     static bool IsTraceEnabled();
 
     static bool IsFlowControlTraceEnabled();
+    static void FlowControlSampleNotify(uint32_t nodeId,
+                                        uint32_t portId,
+                                        uint32_t freeCells,
+                                        uint32_t initialCells,
+                                        uint64_t txPfcPauseFrames);
 
     static bool IsCongestionControlTraceEnabled();
 

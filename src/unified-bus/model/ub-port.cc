@@ -325,6 +325,16 @@ TypeId UbPort::GetTypeId(void)
                           IntegerValue(DEFAULT_PFC_LOW_THLD),
                           MakeIntegerAccessor(&UbPort::m_pfcLowThld),
                           MakeIntegerChecker<int32_t>())
+            .AddAttribute("FlowControlSampleInterval",
+                          "Coalesce observed flow-control changes over this interval. Zero disables "
+                          "CSV sampling.",
+                          TimeValue(Time(0)),
+                          MakeTimeAccessor(&UbPort::m_flowControlSampleInterval),
+                          MakeTimeChecker(Time(0)))
+            .AddTraceSource("TxPfcPause",
+                            "Transmitted PFC frame with paused VLs: node, port, VL bitmask, count.",
+                            MakeTraceSourceAccessor(&UbPort::m_traceTxPfcPause),
+                            "ns3::UbPort::TxPfcPause")
             .AddTraceSource("PortTxNotify",
                             "Port Tx",
                             MakeTraceSourceAccessor(&UbPort::m_tracePortTxNotify),
@@ -449,21 +459,33 @@ UbPort::ConfirmTransmitAttempt(uint64_t token)
     }
 }
 
-void UbPort::CreateAndInitFc(FcType type)
+void UbPort::CreateAndInitFc(FcType type,
+                             std::optional<int32_t> totalInitialCredits,
+                             bool overrideType)
 {
     switch (type) {
         case FcType::CBFC:
-            m_flowControl = CreateObject<UbCbfc>();
-            if (m_flowControl == nullptr) {
-                NS_FATAL_ERROR("Failed to create UbCbfc object for port " << m_portId);
-            } else {
-                auto flowControl = DynamicCast<UbCbfc>(m_flowControl);
-                flowControl->Init(m_cbfcFlitLen, m_cbfcFlitsPerCell, m_cbfcRetCellGrainDataPacket,
-                    m_cbfcRetCellGrainControlPacket, m_cbfcPortTxfree, m_cbfcCtrlCrdRtrThldCells,
-                    GetNode()->GetId(), m_portId);
-                NS_LOG_DEBUG("[UbPort CreateAndInitFc] flowControl Cbfc Init");
+        case FcType::CBFC_SINGLE_VC0:
+        {
+            ObjectFactory factory;
+            factory.SetTypeId(UbCbfc::GetTypeId());
+            if (overrideType || type == FcType::CBFC_SINGLE_VC0)
+            {
+                factory.Set("SingleVc0", BooleanValue(type == FcType::CBFC_SINGLE_VC0));
+            }
+            auto cbfc = factory.Create<UbCbfc>();
+            cbfc->Init(m_cbfcFlitLen, m_cbfcFlitsPerCell, m_cbfcRetCellGrainDataPacket,
+                       m_cbfcRetCellGrainControlPacket, m_cbfcPortTxfree, m_cbfcCtrlCrdRtrThldCells,
+                       GetNode()->GetId(), m_portId, totalInitialCredits);
+            m_flowControl = cbfc;
+            if (cbfc->GetFcType() == FcType::CBFC_SINGLE_VC0 &&
+                m_flowControlSampleInterval.IsStrictlyPositive() && UbUtils::IsFlowControlTraceEnabled())
+            {
+                cbfc->TraceConnectWithoutContext("Vc0CreditChanged",
+                                                 MakeCallback(&UbPort::OnVc0CreditChanged, this));
             }
             break;
+        }
         case FcType::CBFC_SHARED:
             m_flowControl = CreateObject<UbCbfcSharedCredit>();
             if (m_flowControl == nullptr) {
@@ -513,6 +535,88 @@ void UbPort::CreateAndInitFc(FcType type)
         default:
             NS_FATAL_ERROR("Unknown flow control type for port " << m_portId);
     }
+    m_configuredFlowControlType = m_flowControl->GetFcType();
+}
+
+FcType
+UbPort::GetConfiguredFlowControlType() const
+{
+    return m_configuredFlowControlType;
+}
+
+void
+UbPort::TraceTransmittedPfcPause(Ptr<Packet> packet)
+{
+    const bool sample = m_flowControlSampleInterval.IsStrictlyPositive();
+    if ((!sample && m_traceTxPfcPause.IsEmpty()) || m_flowControl == nullptr ||
+        DynamicCast<UbPfc>(m_flowControl) == nullptr)
+    {
+        return;
+    }
+
+    UbDatalinkControlCreditHeader control;
+    if (packet->GetSize() != control.GetSerializedSize())
+    {
+        return;
+    }
+    UbDatalinkHeader prefix;
+    packet->PeekHeader(prefix);
+    if (!prefix.IsControlCreditHeader())
+    {
+        return;
+    }
+    packet->PeekHeader(control);
+    uint8_t credits[UB_PRIORITY_NUM_DEFAULT];
+    control.GetAllCreditsVL(credits);
+    IntegerValue vlCount;
+    g_ub_vl_num.GetValue(vlCount);
+    uint16_t pausedVls = 0;
+    for (uint32_t vl = 0; vl < vlCount.Get(); ++vl)
+    {
+        if (credits[vl] == 0)
+        {
+            pausedVls |= 1u << vl;
+        }
+    }
+    if (pausedVls != 0)
+    {
+        ++m_txPfcPauseFrames;
+        m_traceTxPfcPause(GetNode()->GetId(), m_portId, pausedVls, m_txPfcPauseFrames);
+        if (sample && UbUtils::IsFlowControlTraceEnabled())
+        {
+            QueueFlowControlSample();
+        }
+    }
+}
+
+void
+UbPort::OnVc0CreditChanged(uint32_t, uint32_t)
+{
+    QueueFlowControlSample();
+}
+
+void
+UbPort::QueueFlowControlSample()
+{
+    // Sample after an activity window. Idle ports schedule no recurring events,
+    // so monitoring still allows unbounded cases to finish when traffic drains.
+    if (!m_flowControlSample.IsPending())
+    {
+        m_flowControlSample = Simulator::Schedule(m_flowControlSampleInterval,
+                                                  &UbPort::SampleFlowControl,
+                                                  this);
+    }
+}
+
+void
+UbPort::SampleFlowControl()
+{
+    const auto cbfc = DynamicCast<UbCbfc>(m_flowControl);
+    UbUtils::FlowControlSampleNotify(GetNode()->GetId(),
+                                    m_portId,
+                                    cbfc != nullptr ? cbfc->GetVc0FreeCredits() : 0,
+                                    cbfc != nullptr ? cbfc->GetVc0InitCredits() : 0,
+                                    m_txPfcPauseFrames);
 }
 
 void
@@ -865,6 +969,7 @@ void UbPort::TransmitPacket(Ptr<Packet> packet, Time delay)
         TraceReliableReroutingLastAck(packet, GetNode()->GetId(), GetIfIndex(), "lastack_tx_start");
         m_lastAckSerialization = Simulator::Schedule(txTime, &UbPort::LastAckSerialized, this, packet);
     }
+    TraceTransmittedPfcPause(packet);
     CommitPacketRateControlCounters(packet);
     TraComEventNotify(packet, txCompleteTime);
     Simulator::Schedule(txCompleteTime, &UbPort::TransmitComplete, this);
@@ -898,6 +1003,7 @@ UbPort::TransmitPacketDetached(Ptr<Packet> packet)
         return;
     }
 
+    TraceTransmittedPfcPause(packet);
     TraComEventNotify(packet, txTime);
     UpdateTxBytes(packet->GetSize());
 }
@@ -1191,6 +1297,12 @@ void UbPort::DoDispose()
 {
     NS_LOG_FUNCTION(this);
     m_lastAckSerialization.Cancel();
+    m_flowControlSample.Cancel();
+    if (m_flowControl != nullptr && m_flowControl->GetFcType() == FcType::CBFC_SINGLE_VC0)
+    {
+        m_flowControl->TraceDisconnectWithoutContext("Vc0CreditChanged",
+                                                     MakeCallback(&UbPort::OnVc0CreditChanged, this));
+    }
     m_ubEQ = nullptr;
     m_channel = nullptr;
     m_currentPkt = nullptr;
