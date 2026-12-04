@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ns3/ub-switch-allocator.h"
 
+#include "ns3/ub-nexus-rnic-agent.h"
+
 #include "protocol/ub-routing-process.h"
 #include "protocol/ub-transport.h"
 #include "ub-queue-manager.h"
@@ -82,6 +84,11 @@ TypeId UbSwitchAllocator::GetTypeId(void)
                       TimeValue(NanoSeconds(5)),
                       MakeTimeAccessor(&UbSwitchAllocator::m_allocationTime),
                       MakeTimeChecker())
+        .AddAttribute("EnableDeadlockCheck",
+                      "Run the periodic ingress-queue watchdog.",
+                      BooleanValue(true),
+                      MakeBooleanAccessor(&UbSwitchAllocator::m_enableDeadlockCheck),
+                      MakeBooleanChecker())
         .AddAttribute("EnableDirectAllocationCompletion",
                       "Synchronously start an idle egress port after allocation completes.",
                       BooleanValue(true),
@@ -200,7 +207,7 @@ void UbSwitchAllocator::SchedulePortNotification(Ptr<UbPort> outPort)
 
 void UbSwitchAllocator::ScheduleDeadlockCheck()
 {
-    if (m_disposed) {
+    if (m_disposed || !m_enableDeadlockCheck) {
         return;
     }
     NS_ASSERT_MSG(!m_deadlockPending, "Only one deadlock callback may be pending");
@@ -451,7 +458,9 @@ std::optional<UbSwitchAllocator::IngressCandidate>
 UbSwitchAllocator::FindNextEligibleIngressQueue(uint32_t outPort,
                                                 uint32_t priority,
                                                 uint32_t startIngressQueueSlot,
-                                                Ptr<UbPort> egressPort) const
+                                                Ptr<UbPort> egressPort,
+                                                const UbNexusRnicAgent* agent,
+                                                std::optional<uint64_t> fence) const
 {
     const auto& queues = m_ingressSources[outPort][priority];
     const uint32_t ingressQueueSlotCount = GetIngressQueueSlotCount(outPort, priority);
@@ -472,8 +481,17 @@ UbSwitchAllocator::FindNextEligibleIngressQueue(uint32_t outPort,
             ++nonVoqQueueOrdinal;
         }
 
-        if (ingressQueueSlot >= ingressQueueSlotCount || queue->IsEmpty() || queue->IsLimited()) {
+        if (ingressQueueSlot >= ingressQueueSlotCount || queue->IsEmpty() || queue->IsLimited() ||
+            (agent && agent->IsManagedQueue(PeekPointer(queue)))) {
             continue;
+        }
+        if (fence && priority != 0 && queue->GetIngressQueueType() == IngressQueueType::VOQ)
+        {
+            auto voq = StaticCast<UbPacketQueue>(queue);
+            if (voq->TracksFifoOrder() && voq->GetFifoOrder() > *fence)
+            {
+                continue;
+            }
         }
         const bool fcLimited = egressPort->GetFlowControl()->IsFcLimited(queue);
         if (m_disposed) {
@@ -788,18 +806,83 @@ UbRoundRobinAllocator::SelectNexusFifoHead(Ptr<UbPort> outPort) const
     return nullptr;
 }
 
+void
+UbRoundRobinAllocator::EnableNexusProbeOrdering(uint32_t outPort)
+{
+    m_nexusOrderedProbePorts.insert(outPort);
+}
+
+std::optional<uint64_t>
+UbRoundRobinAllocator::FindNexusProbeFence(uint32_t outPort) const
+{
+    if (!m_nexusOrderedProbePorts.contains(outPort))
+    {
+        return std::nullopt;
+    }
+    std::optional<uint64_t> firstFence;
+    uint64_t firstHead = UINT64_MAX;
+    for (uint32_t vl = 1; vl < m_ingressSources[outPort].size(); ++vl)
+    {
+        for (const auto& queue : m_ingressSources[outPort][vl])
+        {
+            if (queue->GetIngressQueueType() != IngressQueueType::VOQ || queue->IsEmpty())
+            {
+                continue;
+            }
+            auto voq = StaticCast<UbPacketQueue>(queue);
+            if (!voq->TracksFifoOrder())
+            {
+                continue;
+            }
+            firstHead = std::min(firstHead, voq->GetFifoOrder());
+            auto fence = voq->GetFirstProbeFenceOrder();
+            if (fence && (!firstFence || *fence < *firstFence))
+            {
+                firstFence = fence;
+            }
+        }
+    }
+    if (firstFence && firstHead < *firstFence)
+    {
+        return *firstFence - 1;
+    }
+    return firstFence;
+}
+
 Ptr<UbIngressQueue> UbRoundRobinAllocator::SelectNextIngressQueue(Ptr<UbPort> outPort)
 {
     uint32_t outPortId = outPort->GetIfIndex();
     auto node = NodeList::GetNode(m_nodeId);
-    auto vlNum = node->GetObject<UbSwitch>()->GetVLNum();
+    auto sw = node->GetObject<UbSwitch>();
+    auto vlNum = sw->GetVLNum();
+    const auto agent = sw->GetNexusRnicAgent();
+    if (agent)
+    {
+        const auto control = FindNextEligibleIngressQueue(outPortId, 0, 0, outPort);
+        if (control)
+        {
+            m_selectedIngressQueueSlot[outPortId] = control->ingressQueueSlot;
+            return control->queue;
+        }
+        auto queue = agent->SelectGeneratedQueue(outPort);
+        if (!queue)
+        {
+            queue = agent->SelectNextPcieQueue(outPort);
+        }
+        if (queue)
+        {
+            m_selectedIngressQueueSlot[outPortId] = queue->GetInPortId();
+            return queue;
+        }
+    }
     const bool nexusPort = m_nexusPciePort == outPortId;
     if (nexusPort && m_nexusFifo)
     {
         return SelectNexusFifoHead(outPort);
     }
     const uint32_t startVl = nexusPort ? m_nexusNextVl : 0;
-    for (uint32_t offset = 0; offset < vlNum; ++offset) {
+    const auto fence = FindNexusProbeFence(outPortId);
+    for (uint32_t offset = agent ? 1 : 0; offset < vlNum; ++offset) {
         const uint32_t pi = (startVl + offset) % vlNum;
         const uint32_t ingressQueueSlotCount = GetIngressQueueSlotCount(outPortId, pi);
         if (ingressQueueSlotCount == 0) {
@@ -826,7 +909,7 @@ Ptr<UbIngressQueue> UbRoundRobinAllocator::SelectNextIngressQueue(Ptr<UbPort> ou
             m_rrIdx[outPortId][pi] %= ingressQueueSlotCount;
         }
         auto candidate =
-            FindNextEligibleIngressQueue(outPortId, pi, m_rrIdx[outPortId][pi], outPort);
+            FindNextEligibleIngressQueue(outPortId, pi, m_rrIdx[outPortId][pi], outPort, PeekPointer(agent), fence);
         if (m_disposed) {
             return nullptr;
         }

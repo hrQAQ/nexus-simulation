@@ -3,6 +3,7 @@
 #define UB_LDST_INSTANCE_H
 
 #include "ns3/node-list.h"
+#include "ns3/ub-nexus-local-pacer.h"
 #include "ns3/node.h"
 #include "ns3/simulator.h"
 #include "ns3/ub-datatype.h"
@@ -46,6 +47,10 @@ public:
                         uint32_t dstPortId = 0,
                         bool hasDstPortId = false);
 
+    void SetNexusLocalPacer(Ptr<UbNexusLocalPacer> pacer, bool isCpu, DataRate bandwidth);
+    Ptr<UbNexusLocalPacer> GetNexusLocalPacer() const;
+    Time GetStorePacketDelay(const UbLdstTaskSegment& segment);
+
     void SetClientCallback(Callback<void, uint32_t> cb);
     Ptr<UbLdstThread> GetLdstThread(uint32_t threadId);
     Callback<void, uint32_t> FinishCallback;
@@ -75,6 +80,7 @@ public:
         m_trackedActions.Attach(m_lifecycleOwner, token, event, Callback<void>());
     }
     void ScheduleNow(Callback<void> action);
+    void ScheduleDelayed(Time delay, Callback<void> action);
 
     size_t GetActiveTaskCount() const;
     size_t GetActiveSegmentCount() const;
@@ -95,6 +101,7 @@ private:
     {
         Ptr<UbLdstTaskSegment> segment;
         UbLifecycleResourceIdentity lifecycle;
+        std::optional<uint32_t> pacedChunk;
     };
 
     template <typename MemPtr, typename... Args>
@@ -109,6 +116,11 @@ private:
         ResolveTrackedAction(token);
     }
 
+    void DispatchLdstChunk(const UbNexusLocalPacer::PendingLdstTask& task, uint32_t bytes);
+    void SubmitLdstSegments(const UbNexusLocalPacer::PendingLdstTask& task,
+                            uint32_t bytes,
+                            std::optional<uint32_t> pacedChunk);
+    void CompleteLdstTask(uint32_t taskId);
     void RunTrackedAction(uint64_t token, Callback<void> action);
     void ResolveTrackedAction(uint64_t token);
     bool ResolveAck(uint32_t taskSegmentId);
@@ -120,6 +132,12 @@ private:
     std::unordered_map<uint32_t, std::unordered_set<uint32_t>> m_taskToSegmentMap;
     std::vector<Ptr<UbLdstThread>> m_threads;
     std::unordered_map<uint32_t, SegmentRecord> m_taskSegmentsMap;
+    Ptr<UbNexusLocalPacer> m_nexusPacer;
+    bool m_nexusCpu{false};
+    std::unordered_set<uint32_t> m_nexusGpuDestinations;
+    std::unordered_map<uint32_t, Time> m_nextStorePacketTime;
+    std::unordered_map<uint32_t, uint32_t> m_pacedChunkSegments;
+    std::unordered_set<uint32_t> m_pacedTasks;
     uint32_t m_currentTaskId = 0;
     uint32_t m_threadNum = 0;
     uint32_t m_queuePriority = 0;

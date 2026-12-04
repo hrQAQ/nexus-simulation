@@ -24,6 +24,8 @@ public:
     uint32_t GetVc0FreeCredits() const;
     uint32_t GetVc0InitCredits() const;
     double GetVc0FreeCreditRatio() const;
+    void SetVc0RestoreCallback(Callback<void> callback);
+    void EnableNexusProbes();
 
     virtual bool IsFcLimited(Ptr<UbIngressQueue> ingressQ) override;
     virtual void OnIngressReleased(const UbFlowControlEventContext& context) override;
@@ -80,7 +82,9 @@ private:
     void NotifyVc0CreditChanged();
 
     // Single-VC0 is selected at initialization and does not change with credits in flight.
+    Callback<void> m_vc0RestoreCallback;
     bool m_singleVc0{false};
+    bool m_nexusProbes{false};
     uint32_t m_vc0InitCredits{0};
     TracedCallback<uint32_t, uint32_t> m_traceVc0CreditChanged;
     bool CbfcRestoreCrd(Ptr<Packet> p);

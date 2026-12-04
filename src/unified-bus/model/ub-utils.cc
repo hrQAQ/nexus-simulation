@@ -2116,6 +2116,42 @@ UbUtils::SetTracePathForTest(const std::string& tracePath)
     }
 }
 
+void
+UbUtils::LoadNexusNodeLabels(const std::string& filename)
+{
+    const bool nexusEnabled = std::any_of(NodeList::Begin(), NodeList::End(), [](auto node) {
+        auto sw = node->template GetObject<UbSwitch>();
+        return sw && sw->IsNexusRxEnabled();
+    });
+    if (!nexusEnabled)
+    {
+        return;
+    }
+    std::ifstream input(filename);
+    std::string line;
+    if (!std::getline(input, line))
+    {
+        return;
+    }
+    const auto header = BuildCsvHeaderIndex(SplitCsvRow(line));
+    while (std::getline(input, line))
+    {
+        if (line.empty())
+        {
+            continue;
+        }
+        const auto fields = SplitCsvRow(line);
+        const auto id = std::stoul(GetRequiredCsvField(fields, header, "nodeId", filename));
+        const auto name = GetRequiredCsvField(fields, header, "name", filename);
+        NS_ABORT_MSG_IF(id >= NodeList::GetNNodes(), "Unknown node ID in " << filename);
+        auto node = NodeList::GetNode(id);
+        if (Names::FindName(node).empty() && !name.empty())
+        {
+            Names::Add(name, node);
+        }
+    }
+}
+
 void UbUtils::CreateTraceDir()
 {
     ResetRuntimeDropDiagnostics();
@@ -3112,6 +3148,56 @@ void UbUtils::CbfcControlSendNotify(uint32_t nodeId,
                              CreditBytes(sendCells, creditCellBytes),
                              std::to_string(creditCellBytes)}));
     }
+}
+
+void
+UbUtils::NexusAgentNotify(uint32_t nodeId,
+                          const NexusDomainSnapshot& snap,
+                          Time rtt,
+                          Time floor,
+                          bool congested,
+                          bool gated,
+                          uint64_t lpSent,
+                          uint64_t hpSent,
+                          double ratio,
+                          uint64_t tieBreakers)
+{
+    if (trace_path.empty())
+    {
+        return;
+    }
+    AppendCsvRow(trace_path + "runlog/NexusAgentTrace_node_" + to_string(nodeId) + ".csv",
+                 "time_ns,domain_id,rtt_ns,rtt_floor_ns,voq_bytes,dt_max_bytes,congested,gated,"
+                 "cnp_lp_sent,cnp_hp_sent,vc0_ratio,tie_breaker_count",
+                 CsvRow({to_string(Simulator::Now().GetNanoSeconds()), to_string(snap.domainId),
+                         to_string(rtt.GetNanoSeconds()), to_string(floor.GetNanoSeconds()),
+                         to_string(snap.totalQueueBytes), to_string(snap.dtMaxBytes),
+                         to_string(congested), to_string(gated), to_string(lpSent), to_string(hpSent),
+                         to_string(ratio), to_string(tieBreakers)}));
+}
+
+void
+UbUtils::NexusLoop3Notify(uint32_t nodeId,
+                          NexusHopId hop,
+                          NexusCulpritKind culprit,
+                          double localShare,
+                          double deficitBps,
+                          uint64_t capBps,
+                          NexusYieldState state,
+                          Time launchOverhead)
+{
+    if (trace_path.empty())
+    {
+        return;
+    }
+    AppendCsvRow(trace_path + "runlog/NexusLoop3Trace_node_" + to_string(nodeId) + ".csv",
+                 "time_ns,hop_id,culprit,rho_local,delta_r_need_gbps,cap_gbps,yield_state,"
+                 "launch_overhead_us",
+                 CsvRow({to_string(Simulator::Now().GetNanoSeconds()), to_string(hop),
+                         to_string(static_cast<uint8_t>(culprit)), to_string(localShare),
+                         to_string(deficitBps / 1e9), to_string(capBps / 1e9),
+                         to_string(static_cast<uint8_t>(state)),
+                         to_string(launchOverhead.GetSeconds() * 1e6)}));
 }
 
 void UbUtils::DcqcnMarkNotify(uint32_t nodeId,

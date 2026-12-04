@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ns3/ub-cbfc.h"
+
+#include "ns3/ub-nexus-rnic-agent.h"
 #include "ns3/ub-port.h"
 #include "ns3/ub-link.h"
 #include "ns3/log.h"
@@ -164,6 +166,18 @@ UbCbfc::NotifyVc0CreditChanged()
 }
 
 void
+UbCbfc::EnableNexusProbes()
+{
+    m_nexusProbes = m_singleVc0;
+}
+
+void
+UbCbfc::SetVc0RestoreCallback(Callback<void> callback)
+{
+    m_vc0RestoreCallback = callback;
+}
+
+void
 UbCbfc::RestoreCredits(uint32_t vl, int32_t cells)
 {
     auto& freeCredits = m_crdTxfree[CreditIndex(vl)];
@@ -171,6 +185,10 @@ UbCbfc::RestoreCredits(uint32_t vl, int32_t cells)
                     "Single-VC0 received more credit than it consumed");
     freeCredits += cells;
     NotifyVc0CreditChanged();
+    if (!m_vc0RestoreCallback.IsNull())
+    {
+        m_vc0RestoreCallback();
+    }
 }
 
 void UbCbfc::DoDispose()
@@ -185,6 +203,13 @@ bool UbCbfc::IsFcLimited(Ptr<UbIngressQueue> ingressQ)
     const uint32_t vl = ingressQ->GetIngressPriority();
     if (ingressQ->GetIngressQueueType() == IngressQueueType::VOQ && ingressQ->IsControlFrame()) {
         NS_LOG_DEBUG("is crd pkt");
+        return false;
+    }
+
+    if (m_nexusProbes && ingressQ->GetIngressQueueType() == IngressQueueType::VOQ &&
+        !ingressQ->IsEmpty() &&
+        UbNexusRuntime::ProbeExemptsPostedCredit(StaticCast<UbPacketQueue>(ingressQ)->Front()))
+    {
         return false;
     }
 
@@ -299,6 +324,10 @@ void UbCbfc::UpdateCrdToReturn(uint8_t vlId, int32_t consumeCell, Ptr<UbPort> ta
 
 bool UbCbfc::CbfcConsumeCrd(Ptr<Packet> p)
 {
+    if (m_nexusProbes && UbNexusRuntime::ProbeExemptsPostedCredit(p))
+    {
+        return true;
+    }
     uint32_t pktSize = p->GetSize();
     NS_LOG_DEBUG("NodeId: " << m_nodeId << " PortId: " << m_portId << " pktSize: " << pktSize);
     UbDatalinkPacketHeader pktHeader;
@@ -396,6 +425,10 @@ void UbCbfc::SendCrdAck(Ptr<Packet> cbfcPkt, uint32_t targetPortId)
 
 void UbCbfc::AccumulateReturnedCredit(Ptr<Packet> p, uint32_t targetPortId)
 {
+    if (p && m_nexusProbes && UbNexusRuntime::ProbeExemptsPostedCredit(p))
+    {
+        return;
+    }
     if (p != nullptr) {
         uint32_t pktSize = p->GetSize();
         Ptr<Node> node = NodeList::GetNode(m_nodeId);

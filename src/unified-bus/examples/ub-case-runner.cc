@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ub-case-runner.h"
 
+#include "ns3/ub-nexus-rnic-agent.h"
+
 #include "ns3/boolean.h"
 #include "ns3/command-line.h"
 #include "ns3/node-list.h"
@@ -218,7 +220,7 @@ void CheckExampleProcess()
     {
         return;
     }
-    if (!UbTrafficGen::Get()->IsCompleted())
+    if (!UbTrafficGen::Get()->IsCompleted() || UbNexusRuntime::HasPendingControlWork())
     {
         Simulator::Schedule(MicroSeconds(100), &CheckExampleProcess);
         return;
@@ -588,6 +590,8 @@ BuildScenarioFromConfig(const QuickExampleOptions& options, const RuntimeSelecti
     }
     UbUtils::Get()->CreateTp(configPath + "/transport_channel.csv");
     UbUtils::Get()->CreateDefaultCtpEntities();
+    UbUtils::LoadNexusNodeLabels(configPath + "/node_labels.csv");
+    UbNexusRuntime::InstallAll();
     UbUtils::Get()->TopoTraceConnect();
 
     const bool shouldPrint = !runtime.enableMpi || runtime.mpiRank == 0;

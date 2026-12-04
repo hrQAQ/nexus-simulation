@@ -148,6 +148,10 @@ void UbLdstThread::HandleLoadTask()
 void UbLdstThread::HandleStoreTask()
 {
     NS_LOG_DEBUG("[UbLdstThread HandleStoreTask]");
+    if (m_storeResumePending)
+    {
+        return;
+    }
     while (m_storeOutstanding > 0) {
         Ptr<UbLdstTaskSegment> taskSegment = nullptr;
         while (!m_storeQueue.empty()) {
@@ -164,9 +168,24 @@ void UbLdstThread::HandleStoreTask()
         }
         auto node = NodeList::GetNode(m_nodeId);
         auto ldstapi = node->GetObject<UbController>()->GetUbFunction()->GetUbLdstApi();
+        auto ldst = node->GetObject<UbLdstInstance>();
+        const auto delay = ldst->GetStorePacketDelay(*taskSegment);
+        if (delay.IsStrictlyPositive())
+        {
+            m_storeResumePending = true;
+            ldst->ScheduleDelayed(delay, MakeCallback(&UbLdstThread::ResumeStoreTask, this));
+            return;
+        }
         m_storeOutstanding--;
         ldstapi->LdstProcess(taskSegment);
     }
+}
+
+void
+UbLdstThread::ResumeStoreTask()
+{
+    m_storeResumePending = false;
+    HandleStoreTask();
 }
 
 void UbLdstThread::SetNode(uint32_t nodeId)

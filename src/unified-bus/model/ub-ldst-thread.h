@@ -28,6 +28,8 @@ public:
     std::pair<size_t, size_t> CancelPendingWork();
     size_t GetWaitingAckCountForTest() const;
 private:
+    void ResumeStoreTask();
+    bool m_storeResumePending{false};
     bool UpdateTaskRecord(Ptr<UbLdstTaskSegment> taskSegment);
     uint32_t CalcLength(uint32_t size);
     uint32_t m_nodeId;

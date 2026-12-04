@@ -3,6 +3,7 @@
 #define UB_UBSWITCH_ALLOCATOR_H
 
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -12,6 +13,8 @@
 #include "ns3/node.h"
 
 namespace ns3 {
+
+class UbNexusRnicAgent;
 
 class UbSwitch;
 class UbIngressQueue;
@@ -77,7 +80,9 @@ protected:
     std::optional<IngressCandidate> FindNextEligibleIngressQueue(uint32_t outPort,
                                                                  uint32_t priority,
                                                                  uint32_t startIngressQueueSlot,
-                                                                 Ptr<UbPort> egressPort) const;
+                                                                 Ptr<UbPort> egressPort,
+                                                                 const UbNexusRnicAgent* agent = nullptr,
+                                                                 std::optional<uint64_t> fence = std::nullopt) const;
     void InitializePortEventState(uint32_t portsNum);
     void ScheduleAllocation(Ptr<UbPort> outPort);
     void SchedulePortNotification(Ptr<UbPort> outPort);
@@ -108,6 +113,7 @@ protected:
     std::vector<PortEventState> m_portEventState;
     EventId m_deadlockEvent;
     bool m_deadlockPending{false};
+    bool m_enableDeadlockCheck{true};
     uint64_t m_nextEventToken{0};
     uint32_t m_forcedEventResidue = 0;
     uint32_t m_runningAllocationCallbacks{0};
@@ -128,6 +134,7 @@ public:
     virtual void Init() override;
     Ptr<UbIngressQueue> SelectNextIngressQueue(Ptr<UbPort> outPort);
     void ConfigureNexusRnic(uint32_t pciePort, bool fifo);
+    void EnableNexusProbeOrdering(uint32_t outPort);
     virtual void AllocateNextPacket(Ptr<UbPort> outPort) override;
 
 private:
@@ -139,6 +146,8 @@ private:
     std::optional<uint32_t> m_nexusPciePort;
     bool m_nexusFifo{false};
     uint32_t m_nexusNextVl{0};
+    std::set<uint32_t> m_nexusOrderedProbePorts;
+    std::optional<uint64_t> FindNexusProbeFence(uint32_t outPort) const;
 };
 
 

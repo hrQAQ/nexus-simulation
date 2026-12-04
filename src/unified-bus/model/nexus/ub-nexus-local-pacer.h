@@ -64,6 +64,7 @@ class UbNexusLocalPacer : public Object
     void SetRateCap(uint32_t destNodeId, DataRate capRate, DataRate linkRate);
     void SetRateCap(uint32_t destNodeId, DataRate capRate, DataRate linkRate, DataRate hpDeficit);
     void ClearRateCap(uint32_t destNodeId);
+    DataRate GetRateCap(uint32_t destNodeId) const;
     NexusYieldState GetCurrentState(uint32_t destNodeId) const;
     // Returns zero when the launch budget and the chunk size bounds cannot both be met.
     uint32_t ComputeAdaptiveChunkBytes(DataRate linkRate) const;

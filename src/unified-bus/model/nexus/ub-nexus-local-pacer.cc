@@ -161,6 +161,13 @@ UbNexusLocalPacer::ClearRateCap(uint32_t destNodeId)
     }
 }
 
+DataRate
+UbNexusLocalPacer::GetRateCap(uint32_t destNodeId) const
+{
+    const auto it = m_flows.find(destNodeId);
+    return it == m_flows.end() ? DataRate(0) : it->second.capRate;
+}
+
 NexusYieldState
 UbNexusLocalPacer::GetCurrentState(uint32_t destNodeId) const
 {

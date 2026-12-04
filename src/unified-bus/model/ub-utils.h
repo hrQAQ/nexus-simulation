@@ -10,6 +10,7 @@
 #include "ns3/internet-module.h"
 #include "ns3/ipv4-static-routing-helper.h"
 #include "ns3/ub-reliable-rerouting.h"
+#include "ns3/ub-nexus-types.h"
 #include "ns3/network-module.h"
 #include "ns3/object-factory.h"
 #include "ns3/point-to-point-module.h"
@@ -167,6 +168,7 @@ public:
     void Destroy();
 
     void CreateTraceDir();
+    static void LoadNexusNodeLabels(const std::string& filename);
 
     static std::string PrepareTraceDir(const std::string &configPath);
 
@@ -324,6 +326,25 @@ public:
                                       const std::vector<int32_t>& pendingCreditCells,
                                       const std::vector<int32_t>& sendCreditCells,
                                       uint32_t creditCellBytes);
+
+    static void NexusAgentNotify(uint32_t nodeId,
+                                 const ns3::NexusDomainSnapshot& snapshot,
+                                 ns3::Time rtt,
+                                 ns3::Time floor,
+                                 bool congested,
+                                 bool gated,
+                                 uint64_t lpSent,
+                                 uint64_t hpSent,
+                                 double ratio,
+                                 uint64_t tieBreakers);
+    static void NexusLoop3Notify(uint32_t nodeId,
+                                 ns3::NexusHopId hop,
+                                 ns3::NexusCulpritKind culprit,
+                                 double localShare,
+                                 double deficitBps,
+                                 uint64_t capBps,
+                                 ns3::NexusYieldState state,
+                                 ns3::Time launchOverhead);
 
     static void DcqcnMarkNotify(uint32_t nodeId,
                                 uint32_t outPort,

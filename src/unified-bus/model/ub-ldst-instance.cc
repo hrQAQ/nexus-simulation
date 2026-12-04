@@ -2,6 +2,8 @@
 #include "ns3/ub-ldst-instance.h"
 #include "ns3/ub-ldst-thread.h"
 
+#include "ns3/names.h"
+
 namespace ns3 {
 NS_LOG_COMPONENT_DEFINE("UbLdstInstance");
 
@@ -75,13 +77,19 @@ void UbLdstInstance::DoDispose()
         return;
     }
     m_disposed = true;
+    if (m_nexusPacer)
+    {
+        m_nexusPacer->Dispose();
+        m_nexusPacer = nullptr;
+    }
+    m_pacedChunkSegments.clear();
 
     Ptr<Node> node = GetObject<Node>();
     Ptr<UbLifecycleCoordinator> coordinator =
         node == nullptr ? nullptr : UbLifecycleCoordinator::GetOrCreate(node);
     if (coordinator != nullptr && m_lifecycleOwner.generation != 0) {
         const UbLifecycleResourceSnapshot snapshot = coordinator->GetSnapshot(m_lifecycleOwner);
-        m_lastForcedStopResidue.activeTasks = m_taskToSegmentMap.size();
+        m_lastForcedStopResidue.activeTasks = GetActiveTaskCount();
         m_lastForcedStopResidue.activeSegments = m_taskSegmentsMap.size();
         m_lastForcedStopResidue.trackedActions = snapshot.activeTrackedEventLeases;
 
@@ -117,11 +125,52 @@ void UbLdstInstance::DoDispose()
     }
     m_taskToSegmentMap.clear();
     m_taskSegmentsMap.clear();
+    m_pacedTasks.clear();
     m_threads.clear();
     if (m_trackedActions.IsEmpty()) {
         m_trackedActions.Clear();
     }
     Object::DoDispose();
+}
+
+void
+UbLdstInstance::SetNexusLocalPacer(Ptr<UbNexusLocalPacer> pacer, bool isCpu, DataRate bandwidth)
+{
+    m_nexusPacer = pacer;
+    m_nexusCpu = isCpu;
+    pacer->Init(GetObject<Node>()->GetId(), isCpu, bandwidth,
+                MakeCallback(&UbLdstInstance::DispatchLdstChunk, this));
+    pacer->SetCompletionCallback(MakeCallback(&UbLdstInstance::CompleteLdstTask, this));
+}
+
+Ptr<UbNexusLocalPacer>
+UbLdstInstance::GetNexusLocalPacer() const
+{
+    return m_nexusPacer;
+}
+
+Time
+UbLdstInstance::GetStorePacketDelay(const UbLdstTaskSegment& segment)
+{
+    if (!m_nexusPacer || !m_nexusCpu || m_nexusGpuDestinations.contains(segment.GetDest()))
+    {
+        return Seconds(0);
+    }
+    const auto dest = segment.GetDest();
+    const auto cap = m_nexusPacer->GetRateCap(dest);
+    if (cap.GetBitRate() == 0)
+    {
+        m_nextStorePacketTime.erase(dest);
+        return Seconds(0);
+    }
+    const auto now = Simulator::Now();
+    auto& next = m_nextStorePacketTime[dest];
+    if (next > now)
+    {
+        return next - now;
+    }
+    next = now + cap.CalculateBytesTxTime(segment.PeekNextDataSize());
+    return Seconds(0);
 }
 
 void UbLdstInstance::SetClientCallback(Callback<void, uint32_t> cb)
@@ -143,42 +192,74 @@ UbLdstInstance::HandleLdstTask(uint32_t src,
                                uint32_t dstPortId,
                                bool hasDstPortId)
 {
-    uint32_t threadsNum = threadIds.size();
-    // 将数据均分下发给thread
-    uint32_t partSize = length / threadsNum;
+    UbNexusLocalPacer::PendingLdstTask task{src, dest, length, length, taskId, priority,
+                                          type, threadIds, address, srcPortId, hasSrcPortId,
+                                          dstPortId, hasDstPortId};
+    FirstPacketSendsNotify(GetObject<Node>()->GetId(), taskId);
+    MemTaskStartsNotify(GetObject<Node>()->GetId(), taskId);
+    if (m_nexusPacer && type == UbMemOperationType::STORE)
+    {
+        task.isGpuCopy = Names::FindName(NodeList::GetNode(dest)).find("GPU") != std::string::npos;
+        if (task.isGpuCopy)
+        {
+            m_nexusGpuDestinations.insert(dest);
+        }
+        if (m_nexusPacer->InterceptLdstTask(task))
+        {
+            m_pacedTasks.insert(taskId);
+            return;
+        }
+    }
+    SubmitLdstSegments(task, length, std::nullopt);
+}
 
-    FirstPacketSendsNotify(this->GetObject<Node>()->GetId(), taskId);
-    MemTaskStartsNotify(this->GetObject<Node>()->GetId(), taskId);
+void
+UbLdstInstance::DispatchLdstChunk(const UbNexusLocalPacer::PendingLdstTask& task, uint32_t bytes)
+{
+    const uint32_t chunkId = m_currentTaskId;
+    NS_ABORT_MSG_IF(!m_pacedChunkSegments.emplace(chunkId, task.threadIds.size()).second,
+                    "Duplicate active LDST paced chunk");
+    SubmitLdstSegments(task, bytes, chunkId);
+}
+
+void
+UbLdstInstance::SubmitLdstSegments(const UbNexusLocalPacer::PendingLdstTask& task,
+                                   uint32_t length,
+                                   std::optional<uint32_t> pacedChunk)
+{
+    const uint32_t threadsNum = task.threadIds.size();
+    const uint32_t partSize = length / threadsNum;
     for (uint32_t i = 0; i < threadsNum; i++) {
         uint32_t segmentSize = partSize;
         if (i == threadsNum - 1) {
             segmentSize += length - partSize * threadsNum;
         }
-        uint32_t threadId = threadIds[i];
+        uint32_t threadId = task.threadIds[i];
         auto ldstThread = GetLdstThread(threadId);
         auto taskSegment = CreateObject<UbLdstTaskSegment>();
-        taskSegment->SetSrc(src);
-        taskSegment->SetDest(dest);
-        if (hasSrcPortId)
+        taskSegment->SetSrc(task.src);
+        taskSegment->SetDest(task.dest);
+        if (task.hasSrcPortId)
         {
-            taskSegment->SetSrcPortId(srcPortId);
+            taskSegment->SetSrcPortId(task.srcPortId);
         }
-        if (hasDstPortId)
+        if (task.hasDstPortId)
         {
-            taskSegment->SetDstPortId(dstPortId);
+            taskSegment->SetDstPortId(task.dstPortId);
         }
-        taskSegment->SetPriority(static_cast<uint8_t>(priority)); 
+        taskSegment->SetPriority(static_cast<uint8_t>(task.priority));
         taskSegment->SetSize(segmentSize);
-        taskSegment->SetTaskId(taskId);
+        taskSegment->SetTaskId(task.taskId);
         taskSegment->SetTaskSegmentId(m_currentTaskId);
-        taskSegment->SetType(type);
+        taskSegment->SetType(task.type);
         taskSegment->SetThreadId(threadId);
         Ptr<UbLifecycleCoordinator> coordinator =
             UbLifecycleCoordinator::GetOrCreate(GetObject<Node>());
         SegmentRecord record{
             taskSegment,
-            coordinator->OpenResource(UbLifecycleResourceKind::LDST_SEGMENT, m_currentTaskId)};
-        NS_ABORT_MSG_IF(!m_taskToSegmentMap[taskId].insert(m_currentTaskId).second,
+            coordinator->OpenResource(UbLifecycleResourceKind::LDST_SEGMENT, m_currentTaskId),
+            pacedChunk};
+        NS_ABORT_MSG_IF(!m_taskToSegmentMap[task.taskId].insert(m_currentTaskId).second,
                         "Duplicate LDST task segment ID");
         NS_ABORT_MSG_IF(!m_taskSegmentsMap.emplace(m_currentTaskId, record).second,
                         "Duplicate LDST active segment record");
@@ -239,17 +320,44 @@ void UbLdstInstance::OnTaskSegmentCompleted(Ptr<UbLdstTaskSegment> taskSegment)
         UbLifecycleCoordinator::GetOrCreate(GetObject<Node>());
     coordinator->RecordWorkTerminal(segment->second.lifecycle, UbWorkOutcome::COMPLETED);
     coordinator->RetireResource(segment->second.lifecycle);
+    const auto pacedChunk = segment->second.pacedChunk;
     m_taskSegmentsMap.erase(segment);
 
-    if (task->second.empty()) {
+    const bool noActiveSegments = task->second.empty();
+    if (noActiveSegments)
+    {
         m_taskToSegmentMap.erase(task);
-        LastPacketACKsNotify(this->GetObject<Node>()->GetId(), taskId);
-        MemTaskCompletesNotify(this->GetObject<Node>()->GetId(), taskId);
-        FinishCallback(taskId);
+    }
+    if (pacedChunk)
+    {
+        auto chunk = m_pacedChunkSegments.find(*pacedChunk);
+        if (--chunk->second == 0)
+        {
+            m_pacedChunkSegments.erase(chunk);
+            m_nexusPacer->OnChunkCompleted(taskId);
+        }
+    }
+    else if (noActiveSegments)
+    {
+        CompleteLdstTask(taskId);
     }
 }
 
+void
+UbLdstInstance::CompleteLdstTask(uint32_t taskId)
+{
+    m_pacedTasks.erase(taskId);
+    LastPacketACKsNotify(GetObject<Node>()->GetId(), taskId);
+    MemTaskCompletesNotify(GetObject<Node>()->GetId(), taskId);
+    FinishCallback(taskId);
+}
+
 void UbLdstInstance::ScheduleNow(Callback<void> action)
+{
+    ScheduleDelayed(Seconds(0), action);
+}
+
+void UbLdstInstance::ScheduleDelayed(Time delay, Callback<void> action)
 {
     NS_ABORT_MSG_IF(action.IsNull(), "LDST tracked action cannot be null");
     if (m_disposed) {
@@ -258,7 +366,7 @@ void UbLdstInstance::ScheduleNow(Callback<void> action)
     NS_ABORT_MSG_IF(m_lifecycleOwner.generation == 0,
                     "LDST tracked action requires an initialized owner");
     const uint64_t token = m_trackedActions.Track(m_lifecycleOwner);
-    EventId event = Simulator::ScheduleNow(&UbLdstInstance::RunTrackedAction,
+    EventId event = Simulator::Schedule(delay, &UbLdstInstance::RunTrackedAction,
                                            this,
                                            token,
                                            action);
@@ -285,7 +393,12 @@ UbLdstInstance::ResolveTrackedAction(uint64_t token)
 
 size_t UbLdstInstance::GetActiveTaskCount() const
 {
-    return m_taskToSegmentMap.size();
+    size_t active = m_taskToSegmentMap.size();
+    for (uint32_t task : m_pacedTasks)
+    {
+        active += !m_taskToSegmentMap.contains(task);
+    }
+    return active;
 }
 
 size_t UbLdstInstance::GetActiveSegmentCount() const

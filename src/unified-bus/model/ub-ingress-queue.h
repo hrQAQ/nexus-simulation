@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <memory>
 #include <optional>
 
 namespace ns3 {
@@ -103,7 +104,16 @@ public:
     void Push(Ptr<Packet> p);
     IngressQueueType GetIngressQueueType() override;
     uint32_t GetNextPacketSize() override;
-    void TrackFifoOrder() { m_fifoOrder.emplace(); }
+    void TrackFifoOrder(bool trackProbeFences = false)
+    {
+        m_fifoOrder.emplace();
+        if (trackProbeFences)
+        {
+            m_probeFenceOrders = std::make_unique<std::deque<uint64_t>>();
+        }
+    }
+    bool TracksFifoOrder() const { return m_fifoOrder.has_value(); }
+    std::optional<uint64_t> GetFirstProbeFenceOrder() const;
     uint64_t GetFifoOrder() const { return m_fifoOrder->front(); }
     size_t GetPacketCount() const { return m_packetCount; }
 
@@ -111,6 +121,7 @@ private:
     Ptr<Packet> m_frontPacket;
     UbSmallFifoQueue<Ptr<Packet>, 1> m_overflowQueue;
     std::optional<std::deque<uint64_t>> m_fifoOrder;
+    std::unique_ptr<std::deque<uint64_t>> m_probeFenceOrders;
     size_t m_packetCount = 0;
     IngressQueueType m_ingressQueueType = IngressQueueType::VOQ;
 };

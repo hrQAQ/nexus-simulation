@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "ns3/ub-nexus-types.h"
 #include "ub-ingress-queue.h"
 
 #include "protocol/ub-header.h"
@@ -145,13 +146,32 @@ IngressQueueType UbPacketQueue::GetIngressQueueType()
     return m_ingressQueueType;
 }
 
+std::optional<uint64_t>
+UbPacketQueue::GetFirstProbeFenceOrder() const
+{
+    if (!m_probeFenceOrders || m_probeFenceOrders->empty())
+    {
+        return std::nullopt;
+    }
+    return m_probeFenceOrders->front();
+}
+
 void
 UbPacketQueue::Push(Ptr<Packet> p)
 {
     if (m_fifoOrder)
     {
         static std::atomic<uint64_t> nextFifoOrder{0};
-        m_fifoOrder->push_back(nextFifoOrder.fetch_add(1, std::memory_order_relaxed));
+        const auto order = nextFifoOrder.fetch_add(1, std::memory_order_relaxed);
+        m_fifoOrder->push_back(order);
+        if (m_probeFenceOrders)
+        {
+            UbNexusProbeTag tag;
+            if (p->PeekPacketTag(tag) && !tag.d2bBypass)
+            {
+                m_probeFenceOrders->push_back(order);
+            }
+        }
     }
     const bool wasEmpty = m_packetCount == 0;
     if (wasEmpty)
@@ -177,6 +197,11 @@ UbPacketQueue::Pop()
 
     if (m_fifoOrder)
     {
+        if (m_probeFenceOrders && !m_probeFenceOrders->empty() &&
+            m_probeFenceOrders->front() == m_fifoOrder->front())
+        {
+            m_probeFenceOrders->pop_front();
+        }
         m_fifoOrder->pop_front();
     }
     if (m_packetCount == 1) {

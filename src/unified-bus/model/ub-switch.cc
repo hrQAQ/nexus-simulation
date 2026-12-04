@@ -10,6 +10,8 @@
 #include "ns3/ub-caqm.h"
 #include "ns3/ub-port.h"
 #include "ns3/ub-switch.h"
+
+#include "ns3/ub-nexus-rnic-agent.h"
 #include "ns3/ub-controller.h"
 #include "ns3/ub-function.h"
 #include "ns3/ub-ctp.h"
@@ -99,7 +101,13 @@ TypeId UbSwitch::GetTypeId (void)
                       MakeEnumAccessor<NexusRnicQueuePolicy>(&UbSwitch::m_nexusRnicQueuePolicy),
                       MakeEnumChecker(NexusRnicQueuePolicy::OFF, "OFF",
                                       NexusRnicQueuePolicy::FIFO, "FIFO",
-                                      NexusRnicQueuePolicy::DOMAIN_RR, "DOMAIN_RR"))
+                                      NexusRnicQueuePolicy::DOMAIN_RR, "DOMAIN_RR",
+                                      NexusRnicQueuePolicy::NEXUS_V2, "NEXUS_V2"))
+        .AddAttribute("EnableNexusRx",
+                      "Install Nexus receive control on PFC/CBFC RNIC bridges.",
+                      BooleanValue(false),
+                      MakeBooleanAccessor(&UbSwitch::m_enableNexusRx),
+                      MakeBooleanChecker())
         .AddAttribute("InPortProcessingDelay",
                       "Fixed non-blocking input-port processing latency after route/output are "
                       "known and before the packet becomes visible in VOQ to the allocator.",
@@ -288,7 +296,7 @@ void UbSwitch::Init(const std::map<uint32_t, UbPortFlowControlConfig>& portFlowC
     InitAllocator(node);
     InitQueueManager(node);
     InitNodePortsFlowControl(portFlowControl);
-    if (m_nexusRnicQueuePolicy != NexusRnicQueuePolicy::OFF)
+    if (!IsNexusRxEnabled() && m_nexusRnicQueuePolicy != NexusRnicQueuePolicy::OFF)
     {
         m_nexusRnicPciePort = FindNexusRnicPciePort();
         if (m_nexusRnicPciePort)
@@ -325,8 +333,48 @@ UbSwitch::FindNexusRnicPciePort() const
     return std::nullopt;
 }
 
+bool
+UbSwitch::IsNexusRxEnabled() const
+{
+    return m_enableNexusRx || m_nexusRnicQueuePolicy == NexusRnicQueuePolicy::NEXUS_V2;
+}
+
+void
+UbSwitch::SetNexusRnicAgent(Ptr<UbNexusRnicAgent> agent)
+{
+    m_nexusAgent = agent;
+}
+
+Ptr<UbNexusRnicAgent>
+UbSwitch::GetNexusRnicAgent() const
+{
+    return m_nexusAgent;
+}
+
+void
+UbSwitch::RegisterNexusProbeSource(uint32_t rnicNode,
+                                   Ptr<UbNexusRnicAgent> agent,
+                                   uint32_t outPort)
+{
+    m_nexusProbeSources.emplace(rnicNode, agent);
+    if (m_nexusOrderedProbePorts.insert(outPort).second)
+    {
+        auto allocator = DynamicCast<UbRoundRobinAllocator>(m_allocator);
+        NS_ABORT_MSG_IF(!allocator, "Nexus probe ordering requires the SP allocator");
+        allocator->EnableNexusProbeOrdering(outPort);
+        auto port = DynamicCast<UbPort>(GetObject<Node>()->GetDevice(outPort));
+        DynamicCast<UbCbfc>(port->GetFlowControl())->EnableNexusProbes();
+    }
+}
+
 void UbSwitch::DoDispose()
 {
+    if (m_nexusAgent)
+    {
+        m_nexusAgent->Dispose();
+        m_nexusAgent = nullptr;
+    }
+    m_nexusProbeSources.clear();
     m_recoveryDisposed = true;
     if (m_detectedFailedOutput != UINT32_MAX)
     {
@@ -463,10 +511,11 @@ Ptr<UbPacketQueue> UbSwitch::GetOrCreateVoq(uint32_t outPort, uint32_t priority,
     voq->SetOutPortId(outPort);
     voq->SetIngressPriority(priority);
     voq->SetInPortId(inPort);
-    if (m_nexusRnicQueuePolicy == NexusRnicQueuePolicy::FIFO &&
-        m_nexusRnicPciePort == outPort)
+    if ((m_nexusRnicQueuePolicy == NexusRnicQueuePolicy::FIFO &&
+         m_nexusRnicPciePort == outPort) ||
+        m_nexusOrderedProbePorts.contains(outPort))
     {
-        voq->TrackFifoOrder();
+        voq->TrackFifoOrder(m_nexusOrderedProbePorts.contains(outPort));
     }
     m_allocator->RegisterUbIngressQueue(voq, outPort, priority);
     *slot = voq;
@@ -525,8 +574,8 @@ UbSwitch::ForwardDataPacketAfterAdmission(Ptr<Packet> packet,
     m_queueManager->PushToInPortProcessing(inPort, outPort, priority, packet->GetSize());
 
     if (m_inPortProcessingDelay <= NanoSeconds(0)) {
-        MoveInPortProcessingToVoq(packet, inPort, outPort, priority);
-        FinalizeForwardedPacketEnqueue(packet, inPort, outPort, priority);
+        auto queue = MoveInPortProcessingToVoq(packet, inPort, outPort, priority);
+        FinalizeForwardedPacketEnqueue(packet, inPort, outPort, priority, false, queue);
         return;
     }
 
@@ -544,20 +593,29 @@ UbSwitch::ForwardDataPacketAfterAdmission(Ptr<Packet> packet,
          packet->GetSize()});
 }
 
-void
+Ptr<UbPacketQueue>
 UbSwitch::MoveInPortProcessingToVoq(Ptr<Packet> packet,
                                     uint32_t inPort,
                                     uint32_t outPort,
                                     uint32_t priority)
 {
     if (packet == nullptr || m_queueManager == nullptr) {
-        return;
+        return nullptr;
     }
 
     NS_ASSERT_MSG(IsValidVoqIndices(outPort, priority, inPort, m_portsNum, m_vlNum),
                   "MoveInPortProcessingToVoq invalid VOQ indices");
     m_queueManager->MoveInPortProcessingToVoq(inPort, outPort, priority, packet->GetSize());
-    GetOrCreateVoq(outPort, priority, inPort)->Push(packet);
+    if (m_nexusAgent)
+    {
+        if (auto queue = m_nexusAgent->OnRnicForwardEnqueue(packet, inPort, outPort, priority))
+        {
+            return queue;
+        }
+    }
+    auto queue = GetOrCreateVoq(outPort, priority, inPort);
+    queue->Push(packet);
+    return queue;
 }
 
 void
@@ -565,7 +623,8 @@ UbSwitch::FinalizeForwardedPacketEnqueue(Ptr<Packet> packet,
                                          uint32_t inPort,
                                          uint32_t outPort,
                                          uint32_t priority,
-                                         bool recoveryTransfer)
+                                         bool recoveryTransfer,
+                                         Ptr<UbPacketQueue> queue)
 {
     if (packet == nullptr) {
         return;
@@ -580,7 +639,12 @@ UbSwitch::FinalizeForwardedPacketEnqueue(Ptr<Packet> packet,
 
     // A recovery transfer re-enters an existing packet that already reported its arrival-time
     // congestion effect; re-running the post-enqueue hook would double count it.
-    if (m_congestionCtrl != nullptr && !recoveryTransfer && GetPacketType(packet) != UB_LAST_ACK_PACKET)
+    if (m_nexusAgent && !recoveryTransfer)
+    {
+        m_nexusAgent->OnRnicPostEnqueue(packet, inPort, outPort, priority);
+    }
+    if (!m_nexusAgent && m_congestionCtrl && !recoveryTransfer &&
+        GetPacketType(packet) != UB_LAST_ACK_PACKET)
     {
         m_congestionCtrl->OnSwitchPostEnqueue(inPort, outPort, packet);
     }
@@ -588,7 +652,7 @@ UbSwitch::FinalizeForwardedPacketEnqueue(Ptr<Packet> packet,
     if (UsesPfc(recvPort)) {
         recvPort->GetFlowControl()->OnIngressEnqueued(
             MakeIngressFlowControlEventContext(packet,
-                                               GetOrCreateVoq(outPort, priority, inPort),
+                                               queue ? queue : GetOrCreateVoq(outPort, priority, inPort),
                                                inPort,
                                                outPort,
                                                priority));
@@ -621,8 +685,8 @@ UbSwitch::CompleteInPortProcessing(Ptr<Packet> packet,
         return;
     }
 
-    MoveInPortProcessingToVoq(packet, inPort, outPort, priority);
-    FinalizeForwardedPacketEnqueue(packet, inPort, outPort, priority);
+    auto queue = MoveInPortProcessingToVoq(packet, inPort, outPort, priority);
+    FinalizeForwardedPacketEnqueue(packet, inPort, outPort, priority, false, queue);
 }
 
 void
@@ -786,6 +850,48 @@ UbPacketType_t UbSwitch::GetPacketType(Ptr<Packet> packet)
  */
 void UbSwitch::SwitchHandlePacket(Ptr<UbPort> port, Ptr<Packet> packet)
 {
+    if (m_nexusAgent || !m_nexusProbeSources.empty())
+    {
+        UbNexusProbeTag tag;
+        if (packet->PeekPacketTag(tag))
+        {
+            const uint32_t node = port->GetNode()->GetId();
+            auto source = m_nexusProbeSources.find(tag.rnicNodeId);
+            auto agent = tag.rnicNodeId == node ? m_nexusAgent
+                                               : source != m_nexusProbeSources.end()
+                                                     ? source->second : nullptr;
+            if (agent)
+            {
+                auto fc = port->GetFlowControl();
+                fc->OnDataPacketReceived(packet);
+                UbDatalinkPacketHeader header;
+                packet->PeekHeader(header);
+                const auto in = port->GetIfIndex();
+                const auto vl = header.GetPacketVL();
+                if (agent->InterceptProbePacket(port, packet))
+                {
+                    fc->OnIngressEnqueued(
+                        MakeIngressFlowControlEventContext(packet, nullptr, in, in, vl));
+                    return;
+                }
+                if (auto out = agent->GetProbeOutput(node, tag))
+                {
+                    if (m_queueManager->CheckInPortSpace(in, vl, packet->GetSize()))
+                    {
+                        SendPacket(packet, in, *out, vl);
+                    }
+                    else
+                    {
+                        fc->OnIngressEnqueued(
+                            MakeIngressFlowControlEventContext(packet, nullptr, in, in, vl));
+                        utils::UbUtils::RecordRuntimePacketDrop("probe ingress buffer full");
+                    }
+                    return;
+                }
+                NS_ABORT_MSG("Nexus probe has no path through node " << node);
+            }
+        }
+    }
     // 帧类型判断
     auto packetType = GetPacketType(packet);
     switch (packetType) {
@@ -1959,6 +2065,11 @@ void UbSwitch::NotifySwitchDequeue(uint16_t inPortId, uint32_t outPort, uint32_t
         origin->GetReliableRerouting()->DequeueRecoveryVoq(packet->GetSize());
     }
 
+    if (m_nexusAgent)
+    {
+        m_nexusAgent->OnRnicDequeue(packet, inPortId, outPort, priority);
+        return;
+    }
     // 只有数据报文触发拥塞控制
     UbPacketType_t packetType = GetPacketType(packet);
     if (packetType != UB_CONTROL_FRAME && packetType != UB_LAST_ACK_PACKET && m_congestionCtrl != nullptr) {

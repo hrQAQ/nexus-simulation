@@ -5,6 +5,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <vector>
 #include "ns3/nstime.h"
@@ -90,7 +91,10 @@ struct ParsedCtpHeaders {
 /**
  * @brief 交换机
  */
+class UbNexusRnicAgent;
+
 class UbSwitch : public Object {
+    friend class UbNexusRnicAgent;
 public:
     UbSwitch();
     ~UbSwitch();
@@ -152,6 +156,12 @@ public:
     Ptr<UbCongestionControl> GetCongestionCtrl();
     // An opt-in baseline treats a two-port PFC/CBFC bridge as a modeled RNIC.
     std::optional<uint32_t> FindNexusRnicPciePort() const;
+    bool IsNexusRxEnabled() const;
+    void SetNexusRnicAgent(Ptr<UbNexusRnicAgent> agent);
+    Ptr<UbNexusRnicAgent> GetNexusRnicAgent() const;
+    void RegisterNexusProbeSource(uint32_t rnicNode,
+                                  Ptr<UbNexusRnicAgent> agent,
+                                  uint32_t outPort);
     Ptr<UbQueueManager> GetQueueManager();    // Queue Manage Unit
     void SendPacket(Ptr<Packet> p, uint32_t inPort, uint32_t outPort, uint32_t priority);
     void SendLastAck(Ptr<Packet> packet);
@@ -308,7 +318,7 @@ private:
                                   uint32_t inPort,
                                   uint32_t outPort,
                                   uint32_t priority);
-    void MoveInPortProcessingToVoq(Ptr<Packet> packet,
+    Ptr<UbPacketQueue> MoveInPortProcessingToVoq(Ptr<Packet> packet,
                                    uint32_t inPort,
                                    uint32_t outPort,
                                    uint32_t priority);
@@ -316,7 +326,8 @@ private:
                                         uint32_t inPort,
                                         uint32_t outPort,
                                         uint32_t priority,
-                                        bool recoveryTransfer = false);
+                                        bool recoveryTransfer = false,
+                                        Ptr<UbPacketQueue> queue = nullptr);
     void AbortNoRecoveryRoute(const RoutingKey& key,
                               uint32_t inPort,
                               uint32_t outPort,
@@ -395,7 +406,11 @@ private:
         SP = 0,
         DWRR = 1
     };
-    enum class NexusRnicQueuePolicy { OFF, FIFO, DOMAIN_RR };
+    enum class NexusRnicQueuePolicy { OFF, FIFO, DOMAIN_RR, NEXUS_V2 };
+    bool m_enableNexusRx{false};
+    Ptr<UbNexusRnicAgent> m_nexusAgent;
+    std::map<uint32_t, Ptr<UbNexusRnicAgent>> m_nexusProbeSources;
+    std::set<uint32_t> m_nexusOrderedProbePorts;
     NexusRnicQueuePolicy m_nexusRnicQueuePolicy{NexusRnicQueuePolicy::OFF};
     std::optional<uint32_t> m_nexusRnicPciePort;
     VlScheduler m_vlScheduler {SP};
