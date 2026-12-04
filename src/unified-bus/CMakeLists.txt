@@ -22,6 +22,14 @@ if(${ENABLE_MTP})
   )
 endif()
 
+set(nexus_sources "")
+set(nexus_headers "")
+set(nexus_test_sources "")
+file(GLOB nexus_cmake_fragments CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/model/nexus/cmake/*.cmake")
+list(SORT nexus_cmake_fragments)
+foreach(_frag ${nexus_cmake_fragments})
+  include("${_frag}")
+endforeach()
 build_lib(
   LIBNAME unified-bus
   SOURCE_FILES
@@ -71,6 +79,7 @@ build_lib(
 	model/ub-link-fault-schedule.cc
 	model/ub-tp-connection-manager.cc
 	model/ub-tag.cc
+    ${nexus_sources}
   HEADER_FILES
     ${mpi_headers}
 	model/ub-traffic-gen.h
@@ -121,6 +130,7 @@ build_lib(
 	model/ub-tag.h
 	model/ub-fault.h
 	model/ub-link-fault-schedule.h
+    ${nexus_headers}
   LIBRARIES_TO_LINK ${libnetwork}
                     ${libinternet}
                     ${libapplications}
@@ -140,4 +150,5 @@ build_lib(
     test/ub-reliable-rerouting-test.cc
     test/ub-structured-routing-test.cc
     test/ub-packet-rate-control-test.cc
+    ${nexus_test_sources}
 )
